@@ -256,13 +256,17 @@ class StartViewModel(
 	 */
 	private fun plan(startMin: Int, day: LocalDate) {
 		val f = _form.value
-		run(onStarted) {
+		/* once: a second tap would plan it twice */
+		saveOnce(onStarted) {
 			val client = f.clientId?.let { master.client(it) }
-			val company = client?.companyId ?: f.companyId ?: throw ValidationException(ValidationException.Reason.CLIENT_REQUIRED)
+			val company = client?.companyId ?: f.companyId
+			/* the policy may hide the companies (issue #48): a to-do of none, as in its own dialog */
+			if (company == null && policy().field(Field.COMPANY).visible)
+				throw ValidationException(ValidationException.Reason.CLIENT_REQUIRED)
 			val t = todoId?.let { entries.find(it) }
 			val planned = t?.let { entries.segments(it.id).first() }.orEmpty()
 				.filter { it.planned && it.endUtcMs != null }.map { SegmentInput(it.kind, it.startUtcMs, it.endUtcMs!!, it.kmDeclared) }
-			entries.saveTodo(
+			val id = entries.saveTodo(
 				t?.id,
 				TodoRequest(
 					companyId = company, clientId = client?.id, activity = f.activity.trim().ifEmpty { client?.name.orEmpty() }, roleId = f.roleId,
@@ -270,6 +274,8 @@ class StartViewModel(
 					dueEpochDay = t?.dueEpochDay, dueTimeMin = t?.dueTimeMin, durationMin = t?.durationMin, priority = t?.priority ?: 0, planned = planned,
 				),
 			)
+			for (r in refLines(f.refs))
+				entries.ensureExternalRef(id, r)
 		}
 	}
 
