@@ -90,7 +90,10 @@ class LocationService : Service() {
 		/* the policy may switch location tracking off (issue #48): only the placeholder, then stop */
 		val tracking = (application as it.infraconsulting.activitytrack.ActivityTrackApp).container.policies.current.value
 			.enabled(it.infraconsulting.activitytrack.domain.policy.Feature.LOCATION)
-		val active = if (tracking) latest.filter { it.entry.isActive() } else emptyList()
+		val infos = latest
+		if (infos == null)
+			return waitForState()
+		val active = if (tracking) infos.filter { it.entry.isActive() } else emptyList()
 		val chosen = active.firstOrNull { it.id == fgsEntry } ?: active.firstOrNull()
 		val id = chosen?.let { NotificationIds.of(it.id, NotificationIds.ONGOING) } ?: PLACEHOLDER_ID
 		/* startForeground is due after startForegroundService even when there is nothing to track any more */
@@ -103,7 +106,7 @@ class LocationService : Service() {
 			stop()
 			return false
 		}
-		trackTravel(latest.flatMap { it.segments })
+		trackTravel(infos.flatMap { it.segments })
 		if (chosen == null) {
 			stop()
 			return false
@@ -111,12 +114,30 @@ class LocationService : Service() {
 		/* the previous entry left ACTIVE: its notification lost the service and must go */
 		fgsEntry?.let { old -> if (old != chosen.id) cancelOngoing(old) }
 		fgsEntry = chosen.id
+		getSystemService(NotificationManager::class.java).cancel(PLACEHOLDER_ID)
 		/* a segment opened a little ahead (issue #179): the chronometer starts when its start comes */
 		main.removeCallbacks(refresh)
 		chosen.openSince?.let { since -> (since - System.currentTimeMillis()).takeIf { it > 0 }?.let { main.postDelayed(refresh, it + 1000) } }
 		/* travelling: any ACTIVE entry whose open segment is a travel (issue #155) */
 		val travelling = active.any { it.entry.mode == SegmentKind.TRAVEL }
 		tracker.start(SamplingPlan.of(settings, travelling))
+		return true
+	}
+
+	/*
+	 * Restarted by the system (START_STICKY) in a fresh process, before
+	 * NotificationSync has read the open entries: in foreground with the
+	 * placeholder until its first [sync], which goes on or stops. Taken as "no
+	 * activity" it stopped the tracking until the app was opened.
+	 */
+	private fun waitForState(): Boolean {
+		try {
+			ServiceCompat.startForeground(this, PLACEHOLDER_ID, placeholder(), ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION)
+		} catch (e: Exception) {
+			Log.w(TAG, "cannot start in foreground", e)
+			stop()
+			return false
+		}
 		return true
 	}
 
@@ -142,7 +163,7 @@ class LocationService : Service() {
 	}
 
 	private fun cancelOngoing(entryId: Long) {
-		if (latest.none { it.id == entryId && it.entry.isActive() })
+		if (latest.orEmpty().none { it.id == entryId && it.entry.isActive() })
 			getSystemService(NotificationManager::class.java).cancel(NotificationIds.of(entryId, NotificationIds.ONGOING))
 	}
 
@@ -159,8 +180,9 @@ class LocationService : Service() {
 
 		private val main = Handler(Looper.getMainLooper())
 
+		/* the open entries; null until the first [sync] of this process */
 		@Volatile
-		private var latest: List<EntryInfo> = emptyList()
+		private var latest: List<EntryInfo>? = null
 
 		/* main thread only */
 		private var instance: LocationService? = null
