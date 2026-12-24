@@ -871,4 +871,8 @@ Gesendet: %5$d, aktualisiert: %6$d, gelöscht: %7$d</string>
   <string name="about_licences">Lizenzen</string>
   <string name="about_third_party">Komponenten anderer Autoren</string>
   <string name="sync_token_lost">Der Schlüssel der Kopplung ist auf diesem Telefon nicht mehr lesbar: Kopple es erneut. Die Daten bleiben hier und werden danach synchronisiert.</string>
+  <string name="plugin_not_ready">Die Integration dieser Firma ist nicht bereit: Prüfe den Datenordner, ihre Optionen und die Anmeldung in den Einstellungen der Firma. Was nicht gesendet wurde, geht mit der nächsten Synchronisierung.</string>
+  <string name="plugin_send_unsure">Keine Antwort beim Senden: Der Eintrag ist vielleicht angekommen (%1$s). Sieh im Verwaltungssystem nach, bevor du erneut synchronisierst, sonst könnte er doppelt vorhanden sein.</string>
+  <string name="policy_waiting_title">Neue Richtlinie noch nicht angewendet</string>
+  <string name="policy_waiting_text">Die Sicherung vor einer neuen Richtlinie konnte nicht in den Datenordner geschrieben werden: Er ist voll oder nicht mehr zugänglich. Die Richtlinie wird bei der nächsten Prüfung angewendet, sobald die Sicherung gelingt.</string>
 </resources>

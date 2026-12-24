@@ -27,8 +27,7 @@ import it.infraconsulting.activitytrack.ActivityTrackApp
 import it.infraconsulting.activitytrack.R
 import it.infraconsulting.activitytrack.connect.plugin.OAuthPkce
 import it.infraconsulting.activitytrack.connect.plugin.PluginRegistry
-import it.infraconsulting.activitytrack.connect.plugin.PluginSync
-import it.infraconsulting.activitytrack.connect.plugin.PluginSyncReport
+import it.infraconsulting.activitytrack.connect.plugin.PluginSyncNow
 import it.infraconsulting.activitytrack.data.db.CompanyEntity
 import it.infraconsulting.activitytrack.domain.interchange.Capability
 import it.infraconsulting.activitytrack.domain.interchange.Connectors
@@ -135,8 +134,8 @@ private fun PluginCard(company: CompanyEntity, plugin: Plugin, config: JSONObjec
 	var editing by remember { mutableStateOf<PluginOption?>(null) }
 	/* recomposes the secret and login rows after a change */
 	var tick by remember { mutableIntStateOf(0) }
-	var running by remember { mutableStateOf(false) }
-	var report by remember { mutableStateOf<PluginSyncReport?>(null) }
+	val sync = PluginSyncNow.states.collectAsState().value[company.id]
+	val running = sync == PluginSyncNow.State.Running
 	var failure by remember { mutableStateOf<String?>(null) }
 	val env = remember(company, plugin, tick) { app.plugins.env(company, plugin) }
 	val oauth = plugin.auth is Auth.OAuth2Pkce
@@ -192,17 +191,7 @@ private fun PluginCard(company: CompanyEntity, plugin: Plugin, config: JSONObjec
 			Text(stringResource(R.string.plugin_not_holder), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 		if (missing.isEmpty() && (!oauth || loggedIn))
 			ClickableRow(stringResource(if (running) R.string.plugin_syncing else R.string.sync_now), plugin.name) {
-				if (!running)
-					scope.launch {
-						running = true
-						try {
-							report = PluginSync(app).sync(company.id, send = plugin.export != null)
-						} catch (e: Exception) {
-							failure = e.message ?: e.javaClass.simpleName
-						} finally {
-							running = false
-						}
-					}
+				PluginSyncNow.start(app, company.id, send = plugin.export != null)
 			}
 	}
 
@@ -248,25 +237,26 @@ private fun PluginCard(company: CompanyEntity, plugin: Plugin, config: JSONObjec
 				)
 		}
 	}
-	report?.let { r ->
+	(sync as? PluginSyncNow.State.Done)?.report?.let { r ->
 		AlertDialog(
-			onDismissRequest = { report = null },
+			onDismissRequest = { PluginSyncNow.clear(company.id) },
 			title = { Text(stringResource(R.string.plugin_sync_done, plugin.name)) },
 			text = {
 				Text(
 					stringResource(R.string.plugin_sync_report, r.items, r.clients, r.contacts, r.todos, r.sent, r.updated, r.deleted) +
-						r.skipped.joinToString("") { (what, why) -> "\n• $what: $why" },
+						(r.skipped + (r.incomplete + r.refused).map { it.title to it.reason }).joinToString("") { (what, why) -> "\n• $what: $why" },
 				)
 			},
-			confirmButton = { TextButton(onClick = { report = null }) { Text(stringResource(android.R.string.ok)) } },
+			confirmButton = { TextButton(onClick = { PluginSyncNow.clear(company.id) }) { Text(stringResource(android.R.string.ok)) } },
 		)
 	}
-	failure?.let { msg ->
+	(failure ?: (sync as? PluginSyncNow.State.Failed)?.message)?.let { msg ->
+		val close = { if (failure != null) failure = null else PluginSyncNow.clear(company.id) }
 		AlertDialog(
-			onDismissRequest = { failure = null },
+			onDismissRequest = close,
 			title = { Text(stringResource(R.string.plugin_sync_failed, plugin.name)) },
 			text = { Text(msg) },
-			confirmButton = { TextButton(onClick = { failure = null }) { Text(stringResource(android.R.string.ok)) } },
+			confirmButton = { TextButton(onClick = close) { Text(stringResource(android.R.string.ok)) } },
 		)
 	}
 }

@@ -872,4 +872,8 @@ Enviadas: %5$d, actualizadas: %6$d, borradas: %7$d</string>
   <string name="about_licences">Licencias</string>
   <string name="about_third_party">Componentes de otros autores</string>
   <string name="sync_token_lost">La clave de la vinculación ya no se puede leer en este teléfono: vuelve a vincularlo. Los datos se quedan aquí y se sincronizan después.</string>
+  <string name="plugin_not_ready">La integración de esta empresa no está lista: comprueba la carpeta de datos, sus opciones y el acceso en los ajustes de la empresa. Lo que no se envió sale con la próxima sincronización.</string>
+  <string name="plugin_send_unsure">Sin respuesta durante el envío: el registro puede haber llegado (%1$s). Míralo en el sistema de gestión antes de sincronizar de nuevo, o podría estar dos veces.</string>
+  <string name="policy_waiting_title">Nueva política aún no aplicada</string>
+  <string name="policy_waiting_text">No se pudo escribir en la carpeta de datos la copia de seguridad previa a una nueva política: está llena o ya no es accesible. La política se aplica en la próxima comprobación, cuando la copia se complete.</string>
 </resources>

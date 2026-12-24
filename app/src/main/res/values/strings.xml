@@ -883,4 +883,8 @@ Sent: %5$d, updated: %6$d, deleted: %7$d</string>
   <string name="about_licences">Licences</string>
   <string name="about_third_party">Components of other authors</string>
   <string name="sync_token_lost">The key of the pairing can no longer be read on this phone: pair it again. The data stay here and sync after that.</string>
+  <string name="plugin_not_ready">The integration of this company is not ready: check the data folder, its options and its login in the company\'s settings. What was not sent goes with the next synchronisation.</string>
+  <string name="plugin_send_unsure">No answer while sending: the record may have arrived (%1$s). Look in the management system before synchronising again, or it could be there twice.</string>
+  <string name="policy_waiting_title">New policy not applied yet</string>
+  <string name="policy_waiting_text">The backup made before a new policy could not be written in the data folder: it is full or no longer accessible. The policy is applied at the next check, once the backup succeeds.</string>
 </resources>

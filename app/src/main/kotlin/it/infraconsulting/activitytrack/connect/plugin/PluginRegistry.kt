@@ -55,16 +55,35 @@ class PluginRegistry(private val app: ActivityTrackApp) {
 	/* the user's answers per file: "confirmed/<file>" (PluginTrust.Confirmed), "refused/<file>" and "asked/<file>" (fingerprints) */
 	private val trust = app.getSharedPreferences("plugins_trust", Context.MODE_PRIVATE)
 
+	/*
+	 * Whether [plugins] says which there are: false in a fresh process until
+	 * they are read, and while the data folder or one of the files cannot be.
+	 * A plugin missing then may well be there (issue #199).
+	 */
+	private val _loaded = MutableStateFlow(false)
+	val loaded: StateFlow<Boolean> = _loaded.asStateFlow()
+
 	fun plugin(id: String): Plugin? = _plugins.value[id]
+
+	/* For work in the background: the plugins read if they were not yet; false when they cannot be. */
+	suspend fun ensureLoaded(): Boolean {
+		if (!_loaded.value)
+			PolicyLoader.loadPlugins(app)
+		return _loaded.value
+	}
 
 	suspend fun reload() {
 		val c = app.container
 		val tree = c.settings.current().rootUri?.toUri()
 		if (tree == null || !c.userDataDir.isAccessible(tree)) {
 			_plugins.value = emptyMap()
+			/* no folder chosen: surely no plugin */
+			_loaded.value = tree == null
 			return
 		}
-		val policy = c.policies.current.value
+		var complete = true
+		/* a fresh process may not have read the policy yet: the one stored */
+		val policy = c.policies.loaded()
 		val allowed = policy.integrations.takeIf { it.isNotEmpty() }?.filterValues { it.enabled }?.values?.map { it.plugin }?.toSet()
 		val pinned = c.policies.gateState().pinnedCn
 		val files = c.userDataDir.list(tree, UserDataDir.Sub.PLUGINS).associateBy { it.name }
@@ -73,7 +92,11 @@ class PluginRegistry(private val app: ActivityTrackApp) {
 		for ((name, file) in files.toSortedMap()) {
 			if (!name.endsWith(".json") || (allowed != null && name !in allowed))
 				continue
-			val bytes = read(file.uri) ?: continue
+			val bytes = read(file.uri)
+			if (bytes == null) {
+				complete = false
+				continue
+			}
 			val sig = files["$name.sig"]?.let { read(it.uri) }
 			val fingerprint = PolicyGate.fingerprint(bytes, sig)
 			/* a broken file is refused, never a crash of the app */
@@ -117,6 +140,7 @@ class PluginRegistry(private val app: ActivityTrackApp) {
 			}
 		}
 		_plugins.value = out
+		_loaded.value = complete
 		app.trust.plugins.value = asks
 		Log.i(TAG, "plugins: ${out.keys.joinToString().ifEmpty { "none" }}")
 	}

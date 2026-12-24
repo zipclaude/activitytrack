@@ -927,12 +927,12 @@ class EntryRepository(
 		movePlanned(entryId, e.plan(), p)
 	}
 
-	/* the planned segments follow the plan (issue #199): left behind they would lie before its day */
-	private suspend fun movePlanned(entryId: Long, from: TodoPlan?, to: TodoPlan?) {
-		if (from == null || to == null)
-			return
+	/* the planned segments follow the plan (issue #199; an import may move it too): left behind they would lie before its day */
+	suspend fun movePlanned(entryId: Long, from: TodoPlan?, to: TodoPlan?): Unit = db.withTransaction {
+		if (from == null || to == null || from == to)
+			return@withTransaction
 		val planned = dao.segments(entryId).filter { it.planned }
-		val first = planned.minOfOrNull { it.startUtcMs } ?: return
+		val first = planned.minOfOrNull { it.startUtcMs } ?: return@withTransaction
 		val by = plannedShiftMs(from, to, first, clock.zone)
 		if (by != 0L)
 			planned.forEach { dao.updateSegment(it.copy(startUtcMs = it.startUtcMs + by, endUtcMs = it.endUtcMs?.plus(by))) }

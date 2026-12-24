@@ -20,6 +20,16 @@ import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
 import it.infraconsulting.activitytrack.data.repo.remoteTick
 import it.infraconsulting.activitytrack.domain.activity.ActivityStatus
 import it.infraconsulting.activitytrack.domain.activity.Priority
+import android.content.Context
+import it.infraconsulting.activitytrack.R
+import it.infraconsulting.activitytrack.domain.plugin.PluginUnsureException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonObject
@@ -34,17 +44,24 @@ import it.infraconsulting.activitytrack.domain.model.SegmentKind
 import it.infraconsulting.activitytrack.domain.plugin.EntryFieldScope
 import it.infraconsulting.activitytrack.domain.plugin.ExportAction
 import it.infraconsulting.activitytrack.domain.plugin.ExportSegment
-import it.infraconsulting.activitytrack.domain.plugin.PluginDataException
 import it.infraconsulting.activitytrack.domain.plugin.PluginEnv
 import it.infraconsulting.activitytrack.domain.plugin.PluginExport
 import it.infraconsulting.activitytrack.domain.plugin.PluginHttpException
+import it.infraconsulting.activitytrack.domain.plugin.PluginSend
+import it.infraconsulting.activitytrack.domain.plugin.SendRoots
+import it.infraconsulting.activitytrack.domain.plugin.SentLog
 import it.infraconsulting.activitytrack.domain.plugin.SentRecord
+import it.infraconsulting.activitytrack.domain.plugin.aboutTheRecord
+import it.infraconsulting.activitytrack.data.repo.plan
 import it.infraconsulting.activitytrack.domain.plugin.eval
 import it.infraconsulting.activitytrack.domain.plugin.text
 import it.infraconsulting.activitytrack.domain.report.DayAttributionPolicy
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalTime
+
+/* An activity that did not go to the management system, its title and why. */
+data class Refused(val entryId: Long, val title: String, val reason: String)
 
 /* What a sync did, for the report shown to the user. */
 data class PluginSyncReport(
@@ -54,8 +71,12 @@ data class PluginSyncReport(
 	val todos: Int = 0,
 	/* to-dos created by this sync: id → title (notified) */
 	val newTodos: List<Pair<Long, String>> = emptyList(),
-	/* records or entries not taken, with the reason (an entry: its missing field) */
+	/* imported records not taken, with the reason */
 	val skipped: List<Pair<String, String>> = emptyList(),
+	/* activities not sent: a required field is missing */
+	val incomplete: List<Refused> = emptyList(),
+	/* activities the service refused, with its answer */
+	val refused: List<Refused> = emptyList(),
 	val sent: Int = 0,
 	val updated: Int = 0,
 	val deleted: Int = 0,
@@ -124,10 +145,10 @@ class PluginSync(private val app: ActivityTrackApp) {
 		 * closed one, the import updates only its plan, due date and priority;
 		 * a deleted one stays in the bin; the remote closes a TODO one.
 		 */
-		for (r in PluginImport.records(plugin, ImportTarget.TODOS, client, env)) {
+		for (r in PluginImport.records(plugin, ImportTarget.TODOS, client, env)) dao.atomically one@{
 			val existing = dao.activityByKey(companyId, r.key)
 			if (existing == null && r.skipIfNew)
-				continue
+				return@one
 			val now = System.currentTimeMillis()
 			val base = existing ?: TimeEntryEntity(
 				uid = UUID.randomUUID().toString(), companyId = companyId, clientId = null, status = ActivityStatus.TODO,
@@ -164,6 +185,8 @@ class PluginSync(private val app: ActivityTrackApp) {
 					report = report.copy(newTodos = report.newTodos + (id to title))
 				} else {
 					dao.updateActivity(t.copy(updatedUtcMs = now), deletePlanned)
+					if (t.status == ActivityStatus.TODO)
+						c.entries.movePlanned(t.id, existing.plan(), t.plan())
 				}
 			}
 			val id = existing?.id ?: dao.activityByKey(companyId, r.key)?.id
@@ -178,11 +201,14 @@ class PluginSync(private val app: ActivityTrackApp) {
 	 * record per block of the descriptor's grouping, created, updated when
 	 * its body changed, deleted when the block vanished. [entryId] sends
 	 * that entry only (on closing it); [send] false = download only.
-	 * Entries missing a required field are listed, not sent. Stops at the
-	 * first remote error; what was sent stays recorded.
+	 * Entries missing a required field or refused by the service are listed,
+	 * the others go on; an error that holds for all of them (no network, the
+	 * login, the service down) stops it; what was sent stays recorded.
+	 * [downloaded]: what the import brought, even when the send then fails.
 	 */
-	suspend fun sync(companyId: Long, send: Boolean = true, entryId: Long? = null): PluginSyncReport {
+	suspend fun sync(companyId: Long, send: Boolean = true, entryId: Long? = null, downloaded: (PluginSyncReport) -> Unit = {}): PluginSyncReport {
 		val down = download(companyId)
+		downloaded(down)
 		/* another phone of the user sends (ActivityTrack Web, issue #118): this one only imports */
 		if (!send || !app.syncAccount.sendsToPlugins())
 			return down
@@ -217,13 +243,14 @@ class PluginSync(private val app: ActivityTrackApp) {
 			dao.forgetDeleted(d.pluginId, d.remoteId)
 			report = report.copy(deleted = report.deleted + 1)
 		}
-		for (e in dao.entriesToSend(companyId, plugin.id).filter { only == null || it.id == only }) {
+		for (listed in dao.entriesToSend(companyId, plugin.id).filter { only == null || it.id == only }) {
+			/* as it is now: reopened, deleted or edited while the ones before were on their way */
+			val e = c.entries.find(listed.id)?.takeIf { it.status == ActivityStatus.CLOSED && it.deletedUtcMs == null } ?: continue
 			val zone = runCatching { ZoneId.of(e.zoneId) }.getOrDefault(ZoneId.systemDefault())
 			val clientRow = e.clientId?.let { dao.client(it) }
 			val title = clientRow?.name ?: company.name
 			val lines = dao.materialsOf(e.id)
-			var blockJson: JsonElement = JsonNull
-			var remoteJson: JsonElement = JsonNull
+			val roots = SendRoots()
 			/*
 			 * the entry fields (one object since 1.0, the imported values overridden by the user's, then the defaults)
 			 * as the form and the displayed state see them (RequiredFields); @activity per PluginRoots.activityOf;
@@ -235,8 +262,8 @@ class PluginSync(private val app: ActivityTrackApp) {
 				base.withHooks(materials = { mode -> materials(lines, mode) }, zone = zone),
 			) { r ->
 				outside(r) ?: when (r.root) {
-					"block" -> PluginEnv.dig(blockJson, r.path)
-					"remote" -> PluginEnv.dig(remoteJson, r.path)
+					"block" -> PluginEnv.dig(roots.block, r.path)
+					"remote" -> PluginEnv.dig(roots.remote, r.path)
 					else -> null
 				}
 			}
@@ -244,7 +271,7 @@ class PluginSync(private val app: ActivityTrackApp) {
 			val missing = scope.missingRequired()
 			if (missing != null) {
 				val label = missing.label[java.util.Locale.getDefault().language] ?: missing.label["en"] ?: missing.key
-				report = report.copy(skipped = report.skipped + (title to label))
+				report = report.copy(incomplete = report.incomplete + Refused(e.id, title, label))
 				continue
 			}
 			val segs = dao.segmentsOf(e.id).filter { it.endUtcMs != null }.map {
@@ -253,49 +280,33 @@ class PluginSync(private val app: ActivityTrackApp) {
 			val split = spec.group.splitPauseMin?.let { text(it.eval(null, eenv))?.toLongOrNull() }
 			val blocks = PluginExport.blocks(spec.group, segs, zone, s.rounding, policy, split)
 			val bodies = blocks.map { b ->
-				blockJson = b.asJson()
+				roots.block = b.asJson()
 				val body = if (b.kind == SegmentKind.TRAVEL && spec.travelBody != null) spec.travelBody!! else spec.body
 				b to PluginExport.body(body, eenv)
 			}
 			val sent = dao.sent(e.id, plugin.id).map { SentRecord(it.blockKey, it.remoteId, it.hash) }
-			for (a in PluginExport.plan(bodies, sent)) {
-				when (a) {
-					is ExportAction.Create -> {
-						blockJson = a.block.asJson()
-						val reply = client.call(spec.create.method, spec.create.path, eenv, a.body)
-						val id = spec.create.id?.eval(reply, eenv)?.let { (it as? kotlinx.serialization.json.JsonArray)?.firstOrNull() ?: it }?.let(::text)
-							?: throw PluginDataException("no id in the reply to ${spec.create.method}")
-						dao.recordSent(RemoteRecordEntity(e.id, plugin.id, a.block.key, id, a.hash, System.currentTimeMillis()))
-						report = report.copy(sent = report.sent + 1)
-					}
-					is ExportAction.Update -> {
-						val u = spec.update
-						blockJson = a.block.asJson()
-						remoteJson = JsonObject(mapOf("id" to JsonPrimitive(a.sent.remoteId)))
-						if (u == null) {
-							/* no update in the descriptor: a new record replaces the old one */
-							spec.delete?.let { d -> client.call(d.method, d.path, eenv) }
-							val reply = client.call(spec.create.method, spec.create.path, eenv, a.body)
-							val id = spec.create.id?.eval(reply, eenv)?.let(::text) ?: throw PluginDataException("no id in the reply")
-							dao.recordSent(RemoteRecordEntity(e.id, plugin.id, a.block.key, id, a.hash, System.currentTimeMillis()))
-						} else {
-							if (u.fetchFirst) {
-								val current = client.call("GET", u.path, eenv) as? JsonObject ?: JsonObject(emptyMap())
-								remoteJson = JsonObject(current + ("id" to JsonPrimitive(a.sent.remoteId)))
-							}
-							val body = JsonObject(a.body + PluginExport.body(u.add, eenv))
-							client.call(u.method, u.path, eenv, body)
-							dao.recordSent(RemoteRecordEntity(e.id, plugin.id, a.block.key, a.sent.remoteId, a.hash, System.currentTimeMillis()))
-						}
-						report = report.copy(updated = report.updated + 1)
-					}
-					is ExportAction.Delete -> {
-						remoteJson = JsonObject(mapOf("id" to JsonPrimitive(a.sent.remoteId)))
-						spec.delete?.let { d -> client.call(d.method, d.path, eenv) }
-						dao.forgetSent(e.id, plugin.id, a.sent.key)
-						report = report.copy(deleted = report.deleted + 1)
+			val log = object : SentLog {
+				override suspend fun sent(key: String, remoteId: String, hash: String) =
+					dao.recordSent(RemoteRecordEntity(e.id, plugin.id, key, remoteId, hash, System.currentTimeMillis()))
+
+				override suspend fun gone(key: String) = dao.forgetSent(e.id, plugin.id, key)
+			}
+			val sender = PluginSend(client, spec, eenv, roots, log)
+			try {
+				for (a in PluginExport.plan(bodies, sent)) {
+					/* a call and its record go together: leaving the screen or a worker stopped in between would send it twice (issue #199) */
+					withContext(NonCancellable) { sender.apply(a) }
+					report = when (a) {
+						is ExportAction.Create -> report.copy(sent = report.sent + 1)
+						is ExportAction.Update -> report.copy(updated = report.updated + 1)
+						is ExportAction.Delete -> report.copy(deleted = report.deleted + 1)
 					}
 				}
+			} catch (x: PluginHttpException) {
+				/* the service refuses this activity: it is listed, the others go on */
+				if (!x.aboutTheRecord)
+					throw x
+				report = report.copy(refused = report.refused + Refused(e.id, title, x.message.orEmpty()))
 			}
 		}
 		/* activities imported from the plugin and closed in the app: closed on the remote side once, after their last records went */
@@ -306,8 +317,19 @@ class PluginSync(private val app: ActivityTrackApp) {
 					continue
 				val todoJson = PluginRoots.activityJson(c, t, dao.activitiesOf(t.id, t.uid.orEmpty()).joinToString("\n\n"))
 				val env = base.with { r -> if (r.root == "activity") (if (r.path.isEmpty()) todoJson else PluginEnv.dig(todoJson, r.path)) else null }
-				client.call(done.method, done.path, env, PluginExport.body(done.body, env))
-				dao.updateActivity(t.copy(pluginFields = JsonObject(fields + (CLOSED to JsonPrimitive(true))).toString()))
+				try {
+					client.call(done.method, done.path, env, PluginExport.body(done.body, env))
+				} catch (x: PluginHttpException) {
+					/* 404: no longer there, nothing to close; refused: listed, the others go on */
+					if (!x.aboutTheRecord)
+						throw x
+					if (x.status != 404) {
+						report = report.copy(refused = report.refused + Refused(t.id, t.activity.orEmpty(), x.message.orEmpty()))
+						continue
+					}
+				}
+				/* only the mark, on the fields as they are now: the user may have edited the activity meanwhile (issue #199) */
+				dao.editFields(t.id) { now -> JsonObject((obj(now) ?: JsonObject(emptyMap())) + (CLOSED to JsonPrimitive(true))).toString() }
 			}
 		}
 		return report
@@ -347,8 +369,9 @@ class PluginSync(private val app: ActivityTrackApp) {
 	/* a due value: a date, or a date-time (day and minute of the day) */
 	private fun day(s: String, zone: ZoneId): Pair<Long, Int?>? {
 		runCatching { LocalDate.parse(s.take(10)) }.getOrNull()?.let { d ->
-			val t = dateTime(s, zone)
-			return d.toEpochDay() to t?.takeIf { s.length > 10 }?.let { it.hour * 60 + it.minute }
+			val t = dateTime(s, zone)?.takeIf { s.length > 10 }
+			/* the day in the phone's zone, as the time: 23:30 UTC is the next day in Rome */
+			return (t?.toLocalDate() ?: d).toEpochDay() to t?.let { it.hour * 60 + it.minute }
 		}
 		return null
 	}
@@ -362,4 +385,40 @@ class PluginSync(private val app: ActivityTrackApp) {
 		/* in an imported activity's plugin fields: closed on the remote side (export.activityClosed) */
 		const val CLOSED = "_closed"
 	}
+}
+
+/* What to tell the user about a sync that stopped. */
+internal fun pluginError(context: Context, e: Exception): String =
+	if (e is PluginUnsureException) context.getString(R.string.plugin_send_unsure, e.message.orEmpty()) else e.message ?: e.javaClass.simpleName
+
+/*
+ * "Sync now" of a company's settings. It belongs to the app, not to the
+ * screen: leaving that does not stop it, and coming back shows it running or
+ * how it ended (issue #199).
+ */
+object PluginSyncNow {
+	sealed interface State {
+		data object Running : State
+		data class Done(val report: PluginSyncReport) : State
+		data class Failed(val message: String) : State
+	}
+
+	private val _states = MutableStateFlow<Map<Long, State>>(emptyMap())
+	val states: StateFlow<Map<Long, State>> = _states
+
+	fun start(app: ActivityTrackApp, companyId: Long, send: Boolean) {
+		if (_states.getAndUpdate { it + (companyId to State.Running) }[companyId] == State.Running)
+			return
+		app.appScope.launch {
+			val end = try {
+				State.Done(PluginSync(app).sync(companyId, send))
+			} catch (e: Exception) {
+				State.Failed(pluginError(app, e))
+			}
+			_states.update { it + (companyId to end) }
+		}
+	}
+
+	/* the outcome was read */
+	fun clear(companyId: Long) = _states.update { m -> if (m[companyId] == State.Running) m else m - companyId }
 }

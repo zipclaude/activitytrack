@@ -52,6 +52,7 @@ object PolicyLoader {
 	private const val TRUST_PREFS = "policy_trust"
 	private const val ASKED = "asked"
 	private const val REPAIR = "repair"
+	private const val WAITING = "waiting"
 
 	private val lock = Mutex()
 
@@ -90,6 +91,18 @@ object PolicyLoader {
 			app.trust.policy.value = null
 		app.getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
 		Log.i(TAG, "unsigned policy $fingerprint refused by the user")
+	}
+
+	/* The plugins, unless the check at the start of the app has just read them (it holds the lock meanwhile). */
+	suspend fun loadPlugins(app: ActivityTrackApp) = lock.withLock {
+		if (!app.plugins.loaded.value)
+			try {
+				app.plugins.reload()
+			} catch (e: CancellationException) {
+				throw e
+			} catch (e: Exception) {
+				Log.w(TAG, "plugin check failed", e)
+			}
 	}
 
 	/* The plugins again, after the user answered for one. */
@@ -195,9 +208,15 @@ object PolicyLoader {
 			}
 			is PolicyGate.Outcome.Apply -> {
 				val now = Instant.now()
-				/* the backup first: without it the policy waits for the next check */
-				if (!BackupWorker.write(app, tree, DatabaseBackup.policyFileName(now, ZoneId.systemDefault()), now))
+				/* the backup first: without it the policy waits for the next check, and the user is told, once per policy */
+				if (!BackupWorker.write(app, tree, DatabaseBackup.policyFileName(now, ZoneId.systemDefault()), now)) {
+					val prefs = app.getSharedPreferences(TRUST_PREFS, Context.MODE_PRIVATE)
+					if (prefs.getString(WAITING, null) != o.fingerprint) {
+						prefs.edit { putString(WAITING, o.fingerprint) }
+						notify(app, app.getString(R.string.policy_waiting_title), app.getString(R.string.policy_waiting_text))
+					}
 					return false
+				}
 				val text = policy.toString(Charsets.UTF_8)
 				/* what changes against the policy in force, for the notification (security review 0.9.8, R3) */
 				val changes = PolicyChanges.of(c.policies.inForceText(), text)

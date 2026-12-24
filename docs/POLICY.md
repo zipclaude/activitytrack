@@ -148,7 +148,7 @@ the border while required and empty / once filled).
 | Key | Field |
 |---|---|
 | `company` | company; hidden = use without companies (clients and to-dos of no company) |
-| `client` | client; essential, may be hidden only while the company stays (which then becomes required); hidden or disabled, work starts without a client |
+| `client` | client; essential, may be hidden only while the company stays (which then becomes required) |
 | `role` | role |
 | `quickPick` | quick pick |
 | `description` | description; essential |
@@ -166,7 +166,8 @@ the border while required and empty / once filled).
 | `todoPlan` | to-do planned slot |
 
 Essential fields cannot be hidden, disabled or made optional; a hidden or
-disabled field cannot be required.
+disabled field cannot be required. Without the `client` field work starts and
+is recorded without a client.
 
 In the activity's detail `locality` and `place` are one field, "Luogo" (issue #184): its
 text is the locality and the place kind follows from it (a site of the client or company,

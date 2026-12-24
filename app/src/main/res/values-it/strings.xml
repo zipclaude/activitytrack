@@ -872,4 +872,8 @@ Inviate: %5$d, aggiornate: %6$d, cancellate: %7$d</string>
   <string name="about_licences">Licenze</string>
   <string name="about_third_party">Componenti di altri autori</string>
   <string name="sync_token_lost">La chiave dell\'associazione non è più leggibile su questo telefono: associalo di nuovo. I dati restano qui e si sincronizzano dopo.</string>
+  <string name="plugin_not_ready">L\'integrazione di questa azienda non è pronta: controlla la cartella dati, le sue opzioni e l\'accesso nelle impostazioni dell\'azienda. Ciò che non è stato inviato parte con la prossima sincronizzazione.</string>
+  <string name="plugin_send_unsure">Nessuna risposta durante l\'invio: la registrazione potrebbe essere arrivata (%1$s). Controlla nel gestionale prima di sincronizzare di nuovo, o potrebbe esserci due volte.</string>
+  <string name="policy_waiting_title">Nuova policy non ancora applicata</string>
+  <string name="policy_waiting_text">Non è stato possibile scrivere nella cartella dati il backup che precede una nuova policy: è piena o non più accessibile. La policy viene applicata al prossimo controllo, quando il backup riesce.</string>
 </resources>

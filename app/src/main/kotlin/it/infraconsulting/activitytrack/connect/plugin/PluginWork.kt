@@ -13,6 +13,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import androidx.compose.runtime.collectAsState
+import androidx.core.content.edit
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -30,10 +31,13 @@ import it.infraconsulting.activitytrack.data.db.CompanyEntity
 import it.infraconsulting.activitytrack.domain.activity.ActivityDisplay
 import it.infraconsulting.activitytrack.domain.activity.DisplayState
 import it.infraconsulting.activitytrack.ui.common.snapshot
+import java.io.IOException
 import java.time.Instant
 import java.time.ZoneId
 import it.infraconsulting.activitytrack.domain.plugin.Auth
+import it.infraconsulting.activitytrack.domain.interchange.Connectors
 import it.infraconsulting.activitytrack.domain.plugin.Plugin
+import it.infraconsulting.activitytrack.domain.plugin.PluginUnsureException
 import it.infraconsulting.activitytrack.domain.plugin.eval
 import it.infraconsulting.activitytrack.domain.plugin.text
 import it.infraconsulting.activitytrack.notify.EntryLinks
@@ -45,6 +49,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -61,24 +67,38 @@ class PluginSyncWorker(context: Context, params: WorkerParameters) : CoroutineWo
 		val send = inputData.getBoolean(KEY_SEND, false)
 		val entryId = inputData.getLong(KEY_ENTRY, 0).takeIf { it != 0L }
 		val company = app.container.masterData.company(companyId) ?: return Result.success()
-		val plugin = company.connectorId?.let { app.plugins.plugin(it) } ?: return Result.success()
-		if (!PluginState.ready(app, company, plugin))
-			return Result.success()
+		val connector = company.connectorId?.takeIf { id -> Connectors.all.none { it.id == id } } ?: return Result.success()
 		return try {
-			val report = PluginSync(app).sync(companyId, send, entryId)
-			PluginNotices.newTodos(app, company, report.newTodos)
-			if (entryId != null && report.skipped.isNotEmpty())
-				PluginNotices.notSent(app, entryId, report.skipped.first())
+			/* a process started for this work has not read the plugins yet: a missing one is no reason to drop a send (issue #199) */
+			if (!app.plugins.ensureLoaded())
+				throw IOException(app.getString(R.string.plugin_not_ready))
+			val plugin = app.plugins.plugin(connector)
+			if (plugin == null || !PluginState.ready(app, company, plugin)) {
+				/* gone, not confirmed, logged out: only the user can help */
+				if (send)
+					PluginNotices.failed(app, company, app.getString(R.string.plugin_not_ready))
+				return Result.success()
+			}
+			/* the new to-dos are told even when the send after the download fails: the next sync finds them already there */
+			val report = PluginSync(app).sync(companyId, send, entryId) { PluginNotices.newTodos(app, company, it.newTodos) }
+			report.incomplete.firstOrNull { it.entryId == entryId }?.let { PluginNotices.notSent(app, it) }
+			if (report.refused.isNotEmpty())
+				PluginNotices.failed(app, company, report.refused.joinToString("\n") { "${it.title}: ${it.reason}" })
 			Result.success()
 		} catch (e: CancellationException) {
 			throw e
+		} catch (e: PluginUnsureException) {
+			/* it may have arrived: the user looks before it goes again */
+			Log.w(TAG, "sync of company $companyId: no answer to a creation", e)
+			PluginNotices.failed(app, company, pluginError(app, e))
+			Result.failure()
 		} catch (e: Exception) {
 			Log.w(TAG, "sync of company $companyId failed (attempt $runAttemptCount)", e)
 			when {
 				!send -> Result.success()	/* the next period tries again */
 				runAttemptCount < MAX_ATTEMPTS -> Result.retry()
 				else -> {
-					PluginNotices.failed(app, company, e.message)
+					PluginNotices.failed(app, company, pluginError(app, e))
 					Result.failure()
 				}
 			}
@@ -163,8 +183,9 @@ data class PluginClosePrompt(val companyId: Long, val entryId: Long, val title: 
  * download in line with the companies and the plugins loaded.
  */
 class PluginWatcher(private val app: ActivityTrackApp) {
-	private val _prompt = MutableStateFlow<PluginClosePrompt?>(null)
-	val prompt: StateFlow<PluginClosePrompt?> = _prompt
+	/* asked one after the other: two activities may close together */
+	private val _prompts = MutableStateFlow<List<PluginClosePrompt>>(emptyList())
+	val prompts: StateFlow<List<PluginClosePrompt>> = _prompts
 	@Volatile private var started = 0
 
 	fun start(scope: CoroutineScope) {
@@ -178,15 +199,22 @@ class PluginWatcher(private val app: ActivityTrackApp) {
 			override fun onActivityDestroyed(activity: Activity) {}
 		})
 		scope.launch {
-			app.container.masterData.companies.combine(app.plugins.plugins) { c, p -> c to p }
+			/* not before the plugins are read: without them every download would be cancelled, the one that woke the app too (issue #199) */
+			combine(app.container.masterData.companies, app.plugins.plugins, app.plugins.loaded) { c, p, loaded -> if (loaded) c to p else null }
+				.filterNotNull()
 				.collect { (companies, plugins) -> runCatching { PluginSyncWorker.scheduleFetch(app, companies, plugins) } }
 		}
 		scope.launch {
-			var open: Set<Long>? = null
+			/* kept across processes: the button of a notification may close an activity before this looks for the first time (issue #199) */
+			val prefs = app.getSharedPreferences("plugin_watcher", Context.MODE_PRIVATE)
+			var open: Set<Long>? = prefs.getStringSet("open", null)?.mapNotNull { it.toLongOrNull() }?.toSet()
 			app.container.entries.openEntries.collect { list ->
 				val now = list.map { it.id }.toSet()
+				if (now == open)
+					return@collect
 				open?.let { before -> (before - now).forEach { runCatching { closed(it) }.onFailure { e -> Log.w("PluginWatcher", "entry $it", e) } } }
 				open = now
+				prefs.edit { putStringSet("open", now.map { it.toString() }.toSet()) }
 			}
 		}
 	}
@@ -194,6 +222,8 @@ class PluginWatcher(private val app: ActivityTrackApp) {
 	private suspend fun closed(entryId: Long) {
 		val c = app.container
 		val e = c.entries.entry(entryId).first() ?: return
+		/* the required fields and the plugin itself come from the descriptors: a fresh process reads them first */
+		app.plugins.ensureLoaded()
 		/* only a closed, complete activity goes out (ACTIVITY-MODEL.md 2.4): its plugin's required fields filled too (issue #178) */
 		val missingRequired = app.requiredFields.current().missing(e)
 		val shown = ActivityDisplay.display(e.snapshot(c.entries.segments(entryId).first(), missingRequired), Instant.now(), ZoneId.of(e.zoneId))
@@ -213,15 +243,14 @@ class PluginWatcher(private val app: ActivityTrackApp) {
 		val p = PluginClosePrompt(company.id, entryId, title, plugin.name, entryOnly)
 		when {
 			mode == "always" -> PluginSyncWorker.enqueueSend(app, company.id, entryId.takeIf { entryOnly })
-			started > 0 -> _prompt.value = p
+			started > 0 -> _prompts.update { it + p }
 			else -> PluginNotices.ask(app, p)
 		}
 	}
 
-	/* The answer to the in-app question. */
-	fun answer(send: Boolean) {
-		val p = _prompt.value ?: return
-		_prompt.value = null
+	/* The answer to the in-app question [p]; a whole sync sends the other closed activities of the company too. */
+	fun answer(p: PluginClosePrompt, send: Boolean) {
+		_prompts.update { list -> list.filter { it != p && !(send && !p.entryOnly && it.companyId == p.companyId) } }
 		if (send)
 			PluginSyncWorker.enqueueSend(app, p.companyId, p.entryId.takeIf { p.entryOnly })
 	}
@@ -230,19 +259,19 @@ class PluginWatcher(private val app: ActivityTrackApp) {
 /* The question after an entry closed with the app in front: send now (queued when offline) or not. */
 @androidx.compose.runtime.Composable
 fun PluginCloseDialog(watcher: PluginWatcher) {
-	val p = watcher.prompt.collectAsState().value
+	val p = watcher.prompts.collectAsState().value.firstOrNull()
 	p?.let {
 		androidx.compose.material3.AlertDialog(
-			onDismissRequest = { watcher.answer(false) },
+			onDismissRequest = { watcher.answer(it, false) },
 			title = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.plugin_send_question, it.service)) },
 			text = { androidx.compose.material3.Text(it.title) },
 			confirmButton = {
-				androidx.compose.material3.TextButton(onClick = { watcher.answer(true) }) {
+				androidx.compose.material3.TextButton(onClick = { watcher.answer(it, true) }) {
 					androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.plugin_send_now))
 				}
 			},
 			dismissButton = {
-				androidx.compose.material3.TextButton(onClick = { watcher.answer(false) }) {
+				androidx.compose.material3.TextButton(onClick = { watcher.answer(it, false) }) {
 					androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.action_no))
 				}
 			},
@@ -304,10 +333,10 @@ internal object PluginNotices {
 		}
 	}
 
-	fun notSent(app: ActivityTrackApp, entryId: Long, skipped: Pair<String, String>) {
+	fun notSent(app: ActivityTrackApp, r: Refused) {
 		notify(
-			app, askId(entryId), app.getString(R.string.plugin_not_sent_title), app.getString(R.string.plugin_missing_field, skipped.first, skipped.second),
-			EntryLinks.openScreen(app, Screen.Entry(entryId), askId(entryId)),
+			app, askId(r.entryId), app.getString(R.string.plugin_not_sent_title), app.getString(R.string.plugin_missing_field, r.title, r.reason),
+			EntryLinks.openScreen(app, Screen.Entry(r.entryId), askId(r.entryId)),
 		)
 	}
 

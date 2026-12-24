@@ -4,7 +4,9 @@ package it.infraconsulting.activitytrack.connect.plugin
 
 import it.infraconsulting.activitytrack.domain.plugin.HttpCall
 import it.infraconsulting.activitytrack.domain.plugin.HttpReply
+import it.infraconsulting.activitytrack.domain.plugin.NotSentException
 import it.infraconsulting.activitytrack.domain.plugin.Transport
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
@@ -22,8 +24,15 @@ class HttpTransport(private val timeoutSec: Int, private val userAgent: String) 
 			c.setRequestProperty("User-Agent", userAgent)
 			for ((k, v) in call.headers)
 				c.setRequestProperty(k, v)
-			if (call.body != null) {
+			if (call.body != null)
 				c.doOutput = true
+			/* connection and TLS apart from the request: a failure here sent nothing (PluginClient tries again) */
+			try {
+				c.connect()
+			} catch (e: IOException) {
+				throw NotSentException(e)
+			}
+			if (call.body != null) {
 				c.outputStream.use { it.write(call.body!!.toByteArray(Charsets.UTF_8)) }
 			}
 			val code = c.responseCode

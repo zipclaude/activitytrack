@@ -294,6 +294,14 @@ service activity). Each record sent keeps its remote id and the hash of its body
 `remote_deleted`, with the company) until the next sync of that company
 deletes them; a `404` there counts as already deleted. `fetchFirst` reads the current remote record before the update
 (Antares' `Timestamp` guards against overwriting someone else's change).
+A record deleted on the remote side stops nothing: the update of one that answers `404`
+creates it again.
+
+A `create` by `POST` is tried again only when the service surely did not take it (no
+connection, `429`, `503`). When the answer is lost or unreadable the record may be there:
+the send stops and the user is told to look before synchronising again. An activity the
+service refuses (another `4xx`) is reported and the others go on; no network, a refused
+login and a service that is down stop the send, which is tried again.
 
 The create path may use `@activity` (`"/api/v3/${activity.fields.path}/worklogs"`)
 and its `id` may build the remote id with it

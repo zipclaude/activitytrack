@@ -90,9 +90,10 @@ internal fun TimeEntryEntity.machineState() = ActivityState(
  * The buttons offered for [e] and its [segments], in this order: pause,
  * travel, work, stop, where the kind open before the pause is "Riprendi"
  * (travel left of work wherever they show together, issue #180). From a
- * pause after work: Viaggio, Riprendi, Ferma.
+ * pause after work: Viaggio, Riprendi, Ferma. Without [travel] (policy
+ * features.travel) no travel, as in the detail screen.
  */
-fun runActions(e: TimeEntryEntity, segments: List<SegmentEntity>): List<RunAction> {
+fun runActions(e: TimeEntryEntity, segments: List<SegmentEntity>, travel: Boolean = true): List<RunAction> {
 	val allowed = ActivityStateMachine.allowed(e.machineState())
 	fun canGo(k: SegmentKind) = allowed.any { (it is ActivityCommand.Switch && it.kind == k) || (it is ActivityCommand.Resume && it.kind == k) }
 	val resting = e.mode == null || e.mode == SegmentKind.PAUSE
@@ -101,7 +102,7 @@ fun runActions(e: TimeEntryEntity, segments: List<SegmentEntity>): List<RunActio
 		if (allowed.any { it is ActivityCommand.Switch && it.kind == SegmentKind.PAUSE })
 			add(RunAction.Pause)
 		for (k in listOf(SegmentKind.TRAVEL, SegmentKind.WORK))
-			if (canGo(k))
+			if (canGo(k) && (travel || k != SegmentKind.TRAVEL))
 				add(RunAction.Go(k, resume = k == back))
 		if (allowed.any { it is ActivityCommand.Stop })
 			add(RunAction.Stop)
