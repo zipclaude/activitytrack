@@ -218,9 +218,9 @@ class HomeViewModel(
 		Undo.post(UndoEvent(R.string.undo_todo_done, title) { entries.untick(e.id) })
 	}) { entries.tick(e.id) }
 
-	fun postpone(e: TimeEntryEntity, minutes: Int, title: String) = run({
-		Undo.post(UndoEvent(R.string.undo_todo_postponed, title) { entries.putBack(e) })
-	}) { entries.postpone(e.id, minutes) }
+	fun postpone(e: TimeEntryEntity, minutes: Int, title: String) = run {
+		Undo.post(UndoEvent(R.string.undo_todo_postponed, title, entries.undoable(e.id) { entries.postpone(e.id, minutes) }))
+	}
 
 	/* "eliminata": to the bin, "Annulla" takes it out */
 	fun delete(e: TimeEntryEntity, title: String) = run({

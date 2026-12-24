@@ -347,16 +347,41 @@ class EntryRepository(
 			pluginFields = req.pluginFields ?: base.pluginFields, updatedUtcMs = now,
 		)
 		val entryId = if (existing == null) dao.insertEntry(row) else row.id.also { dao.updateEntry(row) }
-		dao.deletePlannedSegments(entryId)
-		for (s in req.planned)
-			dao.insertSegment(
-				SegmentEntity(
-					entryId = entryId, kind = s.kind, startUtcMs = s.startUtcMs, endUtcMs = s.endUtcMs, zoneId = row.zoneId,
-					source = SegmentSource.MANUAL, planned = true,
-				),
-			)
+		setPlanned(entryId, row.zoneId, req.planned)
 		verifyOrOverlap(entryId)
 		entryId
+	}
+
+	/*
+	 * The planned segments as given: those there already stay the same
+	 * records, a changed one is updated in place, matched by its kind (new
+	 * ones at every save went to the server as deletions and creations, and
+	 * lost the km declared; issue #199).
+	 */
+	private suspend fun setPlanned(entryId: Long, zoneId: String, wanted: List<SegmentInput>) {
+		fun km(s: SegmentInput, old: Double? = null) = (s.kmDeclared ?: old).takeIf { s.kind == SegmentKind.TRAVEL }
+		val old = dao.segments(entryId).filter { it.planned }.toMutableList()
+		val left = wanted.toMutableList()
+		suspend fun match(same: (SegmentEntity, SegmentInput) -> Boolean) {
+			for (s in left.toList()) {
+				val o = old.firstOrNull { same(it, s) } ?: continue
+				val v = o.copy(startUtcMs = s.startUtcMs, endUtcMs = s.endUtcMs, kmDeclared = km(s, o.kmDeclared))
+				if (v != o)
+					dao.updateSegment(v)
+				old.remove(o)
+				left.remove(s)
+			}
+		}
+		match { o, s -> o.kind == s.kind && o.startUtcMs == s.startUtcMs && o.endUtcMs == s.endUtcMs }
+		match { o, s -> o.kind == s.kind }
+		old.forEach { dao.deleteSegment(it.id) }
+		for (s in left)
+			dao.insertSegment(
+				SegmentEntity(
+					entryId = entryId, kind = s.kind, startUtcMs = s.startUtcMs, endUtcMs = s.endUtcMs, zoneId = zoneId,
+					source = SegmentSource.MANUAL, planned = true, kmDeclared = km(s),
+				),
+			)
 	}
 
 	/*
@@ -961,16 +986,34 @@ class EntryRepository(
 	suspend fun markPlanReminded(entryId: Long, startMs: Long) = dao.markPlanReminded(entryId, startMs)
 
 	/*
-	 * An activity put back as it was before a change ("Annulla", issue #97):
-	 * the row only, when its state did not move meanwhile; of the segments
-	 * only the planned ones move, back with their plan.
+	 * [action] on the activity, a change of its plan or to the bin; the result
+	 * takes it back ("Annulla", issue #97): only what the action changed, the
+	 * planned segments with their plan. What changed after it stays; the plan
+	 * itself changed again, or the activity started = NOT_ALLOWED (issue #199).
 	 */
-	suspend fun putBack(e: TimeEntryEntity) = db.withTransaction {
-		val now = dao.entry(e.id) ?: return@withTransaction
-		if (now.status == e.status && now.mode == e.mode) {
-			dao.updateEntry(e.copy(updatedUtcMs = clock.millis()))
-			movePlanned(e.id, now.plan(), e.plan())
+	suspend fun undoable(entryId: Long, action: suspend () -> Unit): suspend () -> Unit {
+		val (before, after) = db.withTransaction {
+			val before = load(entryId)
+			action()
+			before to load(entryId)
 		}
+		return { putBack(before, after) }
+	}
+
+	private suspend fun putBack(before: TimeEntryEntity, after: TimeEntryEntity) = db.withTransaction {
+		fun plan(e: TimeEntryEntity) = Triple(e.planEpochDay, e.planStartMin, e.durationMin)
+		val now = load(before.id)
+		val planned = plan(before) != plan(after)
+		val binned = before.deletedUtcMs != after.deletedUtcMs
+		if (now.status != after.status || now.mode != after.mode || (planned && plan(now) != plan(after)) || (binned && now.deletedUtcMs != after.deletedUtcMs))
+			throw ValidationException(Reason.NOT_ALLOWED, "activity ${before.id} changed since")
+		var e = now.copy(updatedUtcMs = clock.millis())
+		if (planned)
+			e = e.copy(planEpochDay = before.planEpochDay, planStartMin = before.planStartMin, durationMin = before.durationMin, planRemindedUtcMs = before.planRemindedUtcMs)
+		if (binned)
+			e = e.copy(deletedUtcMs = before.deletedUtcMs)
+		dao.updateEntry(e)
+		movePlanned(e.id, now.plan(), e.plan())
 	}
 
 	/* ---------------------------------------------------------------- details and segments */
@@ -1131,6 +1174,14 @@ class EntryRepository(
 		)
 	}
 
+	/*
+	 * A form saved over the activity as it is now: [save] gets the stored row
+	 * and its segments and calls the functions here, all in one transaction,
+	 * so nothing a sync writes meanwhile is lost (issue #199).
+	 */
+	suspend fun <T> edit(entryId: Long, save: suspend (TimeEntryEntity, List<SegmentEntity>) -> T): T =
+		db.withTransaction { save(load(entryId), dao.segments(entryId)) }
+
 	suspend fun updateDetails(entryId: Long, d: EntryDetails) = db.withTransaction {
 		val e = load(entryId)
 		dao.updateEntry(
@@ -1158,8 +1209,8 @@ class EntryRepository(
 	}
 
 	/* A segment typed by hand: valid times, the kind's rules; starts not after [now], ends not after [limit] */
-	private suspend fun checkSegment(s: SegmentInput, now: Long, limit: Long) {
-		if (s.startUtcMs < s.endUtcMs && s.endUtcMs - s.startUtcMs < minLengthMs())
+	private suspend fun checkSegment(s: SegmentInput, now: Long, limit: Long, sameTimes: Boolean = false) {
+		if (!sameTimes && s.startUtcMs < s.endUtcMs && s.endUtcMs - s.startUtcMs < minLengthMs())
 			throw ValidationException(Reason.TOO_SHORT)
 		if (s.startUtcMs >= s.endUtcMs || s.startUtcMs > now || s.endUtcMs > limit ||
 			(s.kmDeclared != null && (s.kmDeclared.isNaN() || s.kmDeclared < 0 || s.kind != SegmentKind.TRAVEL)))
@@ -1256,7 +1307,8 @@ class EntryRepository(
 	 * when it is the activity's last segment and times are editable; every
 	 * other end stays in the past. An instant left as it was is not refused
 	 * for lying ahead (a switch rounded to the nearest stores one, issue
-	 * #179). Planned and absence segments take any time.
+	 * #179), nor the times both left for being short (its km or note are
+	 * edited, issue #199). Planned and absence segments take any time.
 	 */
 	suspend fun updateSegment(segmentId: Long, startUtcMs: Long, endUtcMs: Long, kmDeclared: Double? = null, resolve: Boolean = false) = db.withTransaction {
 		val s = dao.segment(segmentId) ?: throw ValidationException(Reason.NOT_FOUND)
@@ -1272,7 +1324,7 @@ class EntryRepository(
 		}
 		val startLimit = if (ahead) Long.MAX_VALUE else if (startUtcMs == s.startUtcMs) maxOf(now, startUtcMs) else now
 		val endLimit = if (endUtcMs == s.endUtcMs) maxOf(limit, endUtcMs) else limit
-		checkSegment(SegmentInput(s.kind, startUtcMs, endUtcMs, kmDeclared), startLimit, endLimit)
+		checkSegment(SegmentInput(s.kind, startUtcMs, endUtcMs, kmDeclared), startLimit, endLimit, startUtcMs == s.startUtcMs && endUtcMs == s.endUtcMs)
 		val e = load(s.entryId)
 		if (resolve)
 			makeRoom(s.entryId, s.id, startUtcMs, endUtcMs)

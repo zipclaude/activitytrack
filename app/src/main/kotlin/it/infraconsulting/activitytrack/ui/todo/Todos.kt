@@ -172,11 +172,11 @@ class TodosViewModel(
 	fun setHomeFilterEntries(on: Boolean) = run { settingsRepo.update { it.copy(homeFilterEntries = on) } }
 
 
-	/* the change, then "Annulla" puts [t] back as it was (issue #97) */
+	/* the change, then "Annulla" takes it back (issue #97) */
 	private fun undoable(t: TimeEntryEntity, @androidx.annotation.StringRes message: Int, action: suspend () -> Unit) =
-		run({ Undo.post(UndoEvent(message, t.title()) { entries.putBack(t) }) }, action)
+		run { Undo.post(UndoEvent(message, t.title(), entries.undoable(t.id, action))) }
 
-	/* tick: TODO -> CLOSED, the planned segments go (3); "Annulla" puts it back to do (untick: putBack skips a changed status) */
+	/* tick: TODO -> CLOSED, the planned segments go (3); "Annulla" puts it back to do (untick: the status changed) */
 	fun tick(t: TimeEntryEntity) = run({ Undo.post(UndoEvent(R.string.undo_todo_done, t.title()) { entries.untick(t.id) }) }) { entries.tick(t.id) }
 	/* to the bin, restorable (ignoreTodos maps to delete/restore, 7) */
 	fun delete(t: TimeEntryEntity) = undoable(t, R.string.undo_todo_deleted) { entries.delete(t.id) }

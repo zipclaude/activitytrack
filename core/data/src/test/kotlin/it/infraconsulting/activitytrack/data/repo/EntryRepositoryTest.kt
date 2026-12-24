@@ -177,14 +177,66 @@ class EntryRepositoryTest {
 	@Test
 	fun plannedSegmentsFollowThePlan() = runBlocking<Unit> {
 		val id = todo(SegmentInput(TRAVEL, at("12:00"), at("12:30")), SegmentInput(WORK, at("12:30"), at("14:00")), startMin = 12 * 60)
-		val before = entries.find(id)!!
-		entries.postpone(id, 30)
+		val undo = entries.undoable(id) { entries.postpone(id, 30) }
 		assertEquals(listOf("TRAVEL 12:30-13:00", "WORK 13:00-14:30"), segments(id))
 		/* "Annulla" */
-		entries.putBack(before)
+		undo()
 		assertEquals(listOf("TRAVEL 12:00-12:30", "WORK 12:30-14:00"), segments(id))
 		entries.replan(listOf(id), LocalDate.of(2026, 10, 16))
 		assertEquals(at("12:00", 16), db.entryDao().segments(id).first().startUtcMs)
+	}
+
+	/* "Annulla" takes back its own change only, and nothing when that was changed again */
+	@Test
+	fun undoKeepsWhatChangedSince() = runBlocking<Unit> {
+		val id = todo(SegmentInput(WORK, at("12:00"), at("14:00")), startMin = 12 * 60)
+		var undo = entries.undoable(id) { entries.delete(id) }
+		db.entryDao().updateEntry(entries.find(id)!!.copy(notes = "from the web", priority = 3))
+		undo()
+		assertEquals(listOf(null, "from the web", 3), entries.find(id)!!.let { listOf(it.deletedUtcMs, it.notes, it.priority) })
+		undo = entries.undoable(id) { entries.clearPlan(id) }
+		undo()
+		assertEquals(12 * 60, entries.find(id)!!.planStartMin)
+		undo = entries.undoable(id) { entries.postpone(id, 30) }
+		entries.postpone(id, 60)
+		assertEquals(Reason.NOT_ALLOWED, assertFailsWith<ValidationException> { undo() }.reason)
+		assertEquals(13 * 60 + 30, entries.find(id)!!.planStartMin)
+		undo = entries.undoable(id) { entries.postpone(id, 30) }
+		entries.startTodo(id, WORK)
+		assertEquals(Reason.NOT_ALLOWED, assertFailsWith<ValidationException> { undo() }.reason)
+	}
+
+	/* saving a to-do keeps its planned segments the same records, with the km the form does not show */
+	@Test
+	fun savedTodoKeepsItsPlannedSegments() = runBlocking<Unit> {
+		val travel = SegmentInput(TRAVEL, at("12:00"), at("12:30"), 18.5)
+		val work = SegmentInput(WORK, at("12:30"), at("14:00"))
+		val id = todo(travel, work)
+		val before = db.entryDao().segments(id)
+		assertEquals(18.5, before.first().kmDeclared)
+		suspend fun save(vararg s: SegmentInput) = entries.saveTodo(id, TodoRequest(companyId = acme, clientId = client, activity = "t", planned = s.toList()))
+		save(travel.copy(kmDeclared = null), work)
+		assertEquals(before, db.entryDao().segments(id))
+		/* one longer, one more, one less */
+		save(travel.copy(kmDeclared = null), work.copy(endUtcMs = at("15:00")), SegmentInput(TRAVEL, at("15:00"), at("15:30")))
+		val now = db.entryDao().segments(id)
+		assertEquals(before.map { it.uid }, now.take(2).map { it.uid })
+		assertEquals(listOf("TRAVEL 12:00-12:30", "WORK 12:30-15:00", "TRAVEL 15:00-15:30"), segments(id))
+		assertEquals(listOf(18.5, null, null), now.map { it.kmDeclared })
+		save(work)
+		assertEquals(listOf(before[1]), db.entryDao().segments(id))
+	}
+
+	/* a segment shorter than the minimum: its km can be edited, its times not made short */
+	@Test
+	fun shortSegmentTakesItsKm() = runBlocking<Unit> {
+		val id = entries.start(StartRequest(TRAVEL, client, startUtcMs = at("09:00")))
+		entries.stop(id, at("09:30"))
+		val s = db.entryDao().segments(id).single().copy(endUtcMs = at("09:00") + 20_000)
+		db.entryDao().updateSegment(s)
+		entries.updateSegment(s.id, s.startUtcMs, s.endUtcMs!!, 3.0)
+		assertEquals(3.0, db.entryDao().segments(id).single().kmDeclared)
+		assertEquals(Reason.TOO_SHORT, assertFailsWith<ValidationException> { entries.updateSegment(s.id, s.startUtcMs, s.endUtcMs!! + 5_000) }.reason)
 	}
 
 	/* a start by mistake, discarded: the plan comes back with its segments, as new records (their old uids are deleted on the server) */

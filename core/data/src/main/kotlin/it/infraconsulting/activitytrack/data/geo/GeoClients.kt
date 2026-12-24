@@ -22,6 +22,9 @@ private const val TIMEOUT_MS = 10_000
 
 private fun coord(v: Double) = String.format(Locale.ROOT, "%.6f", v)
 
+/* The service answered with an HTTP error: [status] tells whether asking again helps. */
+class GeoHttpException(val status: Int, host: String) : java.io.IOException("HTTP $status from $host")
+
 private suspend fun getJson(url: String, userAgent: String): JSONObject = withContext(Dispatchers.IO) {
 	val conn = URL(url).openConnection() as HttpURLConnection
 	try {
@@ -31,7 +34,7 @@ private suspend fun getJson(url: String, userAgent: String): JSONObject = withCo
 		conn.setRequestProperty("Accept", "application/json")
 		val code = conn.responseCode
 		if (code != HttpURLConnection.HTTP_OK)
-			throw java.io.IOException("HTTP $code from ${conn.url.host}")
+			throw GeoHttpException(code, conn.url.host)
 		JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
 	} finally {
 		conn.disconnect()
