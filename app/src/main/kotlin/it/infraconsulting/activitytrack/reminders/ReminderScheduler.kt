@@ -2,7 +2,6 @@
 /* SPDX-FileCopyrightText: 2026 Flavio Visentin <flavio-activitytrack@infraconsulting.it> */
 package it.infraconsulting.activitytrack.reminders
 
-import it.infraconsulting.activitytrack.domain.todo.nextWorkingDay
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,7 +12,14 @@ import android.util.Log
 import androidx.core.content.edit
 import it.infraconsulting.activitytrack.AppContainer
 import it.infraconsulting.activitytrack.R
+import it.infraconsulting.activitytrack.data.repo.ValidationException
+import it.infraconsulting.activitytrack.data.repo.isAbsence
+import it.infraconsulting.activitytrack.data.repo.plan
+import it.infraconsulting.activitytrack.domain.activity.ActivitySegment
+import it.infraconsulting.activitytrack.domain.activity.ActivityStateMachine
+import it.infraconsulting.activitytrack.domain.activity.ActivityStatus
 import it.infraconsulting.activitytrack.domain.calendar.ItalianHolidays
+import it.infraconsulting.activitytrack.domain.model.SegmentKind
 import it.infraconsulting.activitytrack.domain.reminder.DayStartState
 import it.infraconsulting.activitytrack.domain.reminder.DayWindow
 import it.infraconsulting.activitytrack.domain.reminder.Reminder
@@ -21,14 +27,10 @@ import it.infraconsulting.activitytrack.domain.reminder.ReminderConfig
 import it.infraconsulting.activitytrack.domain.reminder.ReminderEntry
 import it.infraconsulting.activitytrack.domain.reminder.ReminderPlanner
 import it.infraconsulting.activitytrack.domain.reminder.ReminderTodo
-import it.infraconsulting.activitytrack.data.repo.isAbsence
-import it.infraconsulting.activitytrack.data.repo.plan
-import it.infraconsulting.activitytrack.domain.activity.ActivityStateMachine
-import it.infraconsulting.activitytrack.domain.activity.ActivityStatus
-import it.infraconsulting.activitytrack.domain.activity.ActivitySegment
-import it.infraconsulting.activitytrack.domain.model.SegmentKind
+import it.infraconsulting.activitytrack.domain.todo.nextWorkingDay
 import it.infraconsulting.activitytrack.notify.EntryInfo
 import it.infraconsulting.activitytrack.notify.NotificationIds
+import it.infraconsulting.activitytrack.notify.shown
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -127,9 +129,10 @@ class ReminderScheduler(
 			val live = start != null && end != null && t.status == ActivityStatus.TODO && t.deletedUtcMs == null && now.isBefore(end)
 			if (live)
 				out += ReminderTodo(t.id, start!!, end!!, t.planRemindedUtcMs)
-			if (t.planRemindedUtcMs != null && (!live || t.planRemindedUtcMs != start?.toEpochMilli()))
-				nm.cancel(NotificationIds.of(t.id, NotificationIds.PLANNED))
 		}
+		/* from the notices on show: one started, ticked or deleted is no longer among the to-dos */
+		val holding = out.filter { it.remindedFor == it.start.toEpochMilli() }.map { it.id }.toSet()
+		NotificationIds.stalePlanned(nm.shown(), holding).forEach(nm::cancel)
 		return out
 	}
 
@@ -161,36 +164,44 @@ class ReminderScheduler(
 				return@withLock
 			val infos = entryInfos()
 			val nm = context.getSystemService(NotificationManager::class.java)
-			for (r in due) {
-				when (r) {
-					is Reminder.Confirm -> {
-						infos[r.entryId]?.let { nm.notify(NotificationIds.of(it.id, NotificationIds.CONFIRM), ReminderNotifications.confirm(context, it)) }
-						container.entries.markReminded(r.entryId)
-					}
-					is Reminder.Pause -> {
-						infos[r.entryId]?.let { nm.notify(NotificationIds.of(it.id, NotificationIds.PAUSE), ReminderNotifications.pause(context, it)) }
-						container.entries.markPauseReminded(r.entryId)
-					}
-					is Reminder.DaySummary -> {
-						postSummary(nm, r.day)
-						postUnworked(nm, r.day)
-						prefs.edit { putLong(KEY_SUMMARY_DAY, r.day.toEpochDay()) }
-					}
-					is Reminder.DayStart -> {
-						nm.notify(NotificationIds.of(0, NotificationIds.DAY_START), ReminderNotifications.dayStart(context, r.day))
-						prefs.edit { putLong(KEY_DAY_START, r.day.toEpochDay()) }
-					}
-					is Reminder.Planned -> postPlanned(nm, r.todoId)
-					is Reminder.PlannedEnd -> {
-						infos[r.entryId]?.let {
-							nm.notify(NotificationIds.of(it.entry.id, NotificationIds.PLANNED_END), ReminderNotifications.plannedEnd(context, it, r.at.toEpochMilli()))
-						}
-						container.entries.clearPlannedEnd(r.entryId)
-					}
+			for (r in due)
+				try {
+					post(r, infos, nm)
+				} catch (e: ValidationException) {
+					/* the activity went away meanwhile: the others are still due */
+					Log.i(TAG, "reminder skipped: ${e.message}")
 				}
-			}
 		}
 		reschedule()
+	}
+
+	private suspend fun post(r: Reminder, infos: Map<Long, EntryInfo>, nm: NotificationManager) {
+		when (r) {
+			is Reminder.Confirm -> {
+				infos[r.entryId]?.let { nm.notify(NotificationIds.of(it.id, NotificationIds.CONFIRM), ReminderNotifications.confirm(context, it)) }
+				container.entries.markReminded(r.entryId)
+			}
+			is Reminder.Pause -> {
+				infos[r.entryId]?.let { nm.notify(NotificationIds.of(it.id, NotificationIds.PAUSE), ReminderNotifications.pause(context, it)) }
+				container.entries.markPauseReminded(r.entryId)
+			}
+			is Reminder.DaySummary -> {
+				postSummary(nm, r.day)
+				postUnworked(nm, r.day)
+				prefs.edit { putLong(KEY_SUMMARY_DAY, r.day.toEpochDay()) }
+			}
+			is Reminder.DayStart -> {
+				nm.notify(NotificationIds.of(0, NotificationIds.DAY_START), ReminderNotifications.dayStart(context, r.day))
+				prefs.edit { putLong(KEY_DAY_START, r.day.toEpochDay()) }
+			}
+			is Reminder.Planned -> postPlanned(nm, r.todoId)
+			is Reminder.PlannedEnd -> {
+				infos[r.entryId]?.let {
+					nm.notify(NotificationIds.of(it.entry.id, NotificationIds.PLANNED_END), ReminderNotifications.plannedEnd(context, it, r.at.toEpochMilli()))
+				}
+				container.entries.clearPlannedEnd(r.entryId)
+			}
+		}
 	}
 
 	private suspend fun entryInfos(): Map<Long, EntryInfo> {

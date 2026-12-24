@@ -342,4 +342,25 @@ interface EntryDao {
 	/* worked between the two instants on [entryId] (a real segment touching them) */
 	@Query("SELECT COUNT(*) FROM segment WHERE entry_id = :entryId AND planned = 0 AND start_utc_ms < :toMs AND COALESCE(end_utc_ms, :toMs) > :fromMs")
 	suspend fun workedBetween(entryId: Long, fromMs: Long, toMs: Long): Int
+
+	/*
+	 * The closed activities that may be incomplete (ACTIVITY-MODEL.md 2.4),
+	 * whatever their age: no client, no work, or a company with a management
+	 * system, whose required fields only the plugin knows (ActivityDisplay
+	 * decides). Those without a real segment are ticked tasks, complete.
+	 */
+	@Query("SELECT * FROM time_entry WHERE $MAYBE_INCOMPLETE ORDER BY id")
+	fun observeMaybeIncomplete(): Flow<List<TimeEntryEntity>>
+
+	@Query("SELECT * FROM segment WHERE entry_id IN (SELECT id FROM time_entry WHERE $MAYBE_INCOMPLETE) ORDER BY entry_id, start_utc_ms")
+	fun observeMaybeIncompleteSegments(): Flow<List<SegmentEntity>>
+
+	@Query("SELECT * FROM entry_tag WHERE entry_id IN (SELECT id FROM time_entry WHERE $MAYBE_INCOMPLETE) ORDER BY entry_id")
+	fun observeMaybeIncompleteTags(): Flow<List<EntryTagEntity>>
 }
+
+internal const val MAYBE_INCOMPLETE = "status = 'CLOSED' AND kind = 'ACTIVITY' AND deleted_utc_ms IS NULL " +
+	"AND EXISTS (SELECT 1 FROM segment r WHERE r.entry_id = time_entry.id AND r.planned = 0) AND (" +
+	"(completed_utc_ms IS NULL AND (client_id IS NULL OR NOT EXISTS (" +
+	"SELECT 1 FROM segment w WHERE w.entry_id = time_entry.id AND w.planned = 0 AND w.kind = 'WORK'))) " +
+	"OR company_id IN (SELECT id FROM company WHERE connector_id IS NOT NULL))"

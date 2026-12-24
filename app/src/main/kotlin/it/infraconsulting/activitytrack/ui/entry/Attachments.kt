@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.media.MediaRecorder
 import android.net.Uri
 import android.webkit.MimeTypeMap
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -34,14 +35,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import it.infraconsulting.activitytrack.R
-import it.infraconsulting.activitytrack.ui.common.INDIGO
-import it.infraconsulting.activitytrack.ui.common.TEAL
-import it.infraconsulting.activitytrack.ui.common.PURPLE
-import it.infraconsulting.activitytrack.ui.common.ColoredActionButton
 import it.infraconsulting.activitytrack.data.db.AttachmentEntity
 import it.infraconsulting.activitytrack.data.db.AttachmentKind
 import it.infraconsulting.activitytrack.data.repo.AttachmentRepository
@@ -50,13 +48,17 @@ import it.infraconsulting.activitytrack.data.repo.ValidationException.Reason
 import it.infraconsulting.activitytrack.data.settings.SettingsRepository
 import it.infraconsulting.activitytrack.ui.ActionViewModel
 import it.infraconsulting.activitytrack.ui.appViewModel
+import it.infraconsulting.activitytrack.ui.common.ColoredActionButton
 import it.infraconsulting.activitytrack.ui.common.DialogAction
 import it.infraconsulting.activitytrack.ui.common.DialogButtonKind
 import it.infraconsulting.activitytrack.ui.common.DialogButtons
+import it.infraconsulting.activitytrack.ui.common.INDIGO
 import it.infraconsulting.activitytrack.ui.common.Importance
+import it.infraconsulting.activitytrack.ui.common.PURPLE
 import it.infraconsulting.activitytrack.ui.common.RowIcon
 import it.infraconsulting.activitytrack.ui.common.SectionHeader
 import it.infraconsulting.activitytrack.ui.common.SmallListRow
+import it.infraconsulting.activitytrack.ui.common.TEAL
 import it.infraconsulting.activitytrack.ui.common.TextInput
 import it.infraconsulting.activitytrack.ui.common.clockOf
 import it.infraconsulting.activitytrack.ui.common.reasonText
@@ -64,7 +66,11 @@ import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.util.UUID
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 /* Attachments of one entry (M3): photo, voice note, file; stored in the user data folder. */
 class AttachmentsViewModel(
@@ -76,13 +82,40 @@ class AttachmentsViewModel(
 
 	private suspend fun tree(): Uri = settings.current().rootUri?.toUri() ?: throw StorageFailure()
 
-	/* Copies [source] into the folder; [cleanup] runs in any case (cache captures). */
-	fun add(kind: AttachmentKind, source: Uri, mime: String, ext: String, cleanup: () -> Unit = {}) = run {
-		try {
-			storage { repo.add(tree(), entryId, kind, source, mime, ext) }
-		} finally {
-			cleanup()
+	/* Copies [source] into the folder, to the end even when the screen is left meanwhile. */
+	fun add(kind: AttachmentKind, source: Uri, mime: String, ext: String) = run {
+		withContext(NonCancellable) { storage { repo.add(tree(), entryId, kind, source, mime, ext) } }
+	}
+
+	/* A photo or voice note in the app's cache, the only copy there is until it is in the folder. */
+	class Capture(val kind: AttachmentKind, val file: File, val mime: String, val ext: String)
+
+	/* the captures the folder did not take (moved, full, revoked): kept, to try again or discard */
+	private val _unsaved = MutableStateFlow<List<Capture>>(emptyList())
+	val unsaved = _unsaved.asStateFlow()
+
+	/* Copies a capture into the folder; its file goes only once it is there. */
+	fun add(c: Capture) = run {
+		withContext(NonCancellable) {
+			try {
+				storage { repo.add(tree(), entryId, c.kind, Uri.fromFile(c.file), c.mime, c.ext) }
+				c.file.delete()
+			} catch (e: ValidationException) {
+				_unsaved.value += c
+				throw e
+			}
 		}
+	}
+
+	fun retry(c: Capture) {
+		_unsaved.value -= c
+		add(c)
+	}
+
+	fun discard(c: Capture) {
+		_unsaved.value -= c
+		c.file.delete()
+		clearError()
 	}
 
 	fun delete(a: AttachmentEntity) = run { storage { repo.delete(tree(), a) } }
@@ -229,7 +262,7 @@ fun AttachmentAdder(entryId: Long, request: AddRequest?, onHandled: () -> Unit) 
 		val f = pendingPhoto?.let(::File) ?: return@rememberLauncherForActivityResult
 		pendingPhoto = null
 		if (ok)
-			vm.add(AttachmentKind.PHOTO, Uri.fromFile(f), "image/jpeg", "jpg") { f.delete() }
+			vm.add(AttachmentsViewModel.Capture(AttachmentKind.PHOTO, f, "image/jpeg", "jpg"))
 		else
 			f.delete()
 	}
@@ -270,14 +303,39 @@ fun AttachmentAdder(entryId: Long, request: AddRequest?, onHandled: () -> Unit) 
 	}
 	if (recording)
 		VoiceRecorderDialog(
-			onDone = { f -> recording = false; vm.add(AttachmentKind.AUDIO, Uri.fromFile(f), "audio/mp4", "m4a") { f.delete() } },
+			onDone = { f -> recording = false; vm.add(AttachmentsViewModel.Capture(AttachmentKind.AUDIO, f, "audio/mp4", "m4a")) },
 			onCancel = { recording = false },
 		)
+
+	val unsaved by vm.unsaved.collectAsState()
+	val error by vm.error.collectAsState()
+	unsaved.firstOrNull()?.let { c ->
+		AlertDialog(
+			/* the only copy: it goes on a button, not on a tap beside the dialog */
+			onDismissRequest = {},
+			title = { Text(kindLabel(c.kind)) },
+			text = {
+				Column(verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+					Text(stringResource(R.string.att_not_saved))
+					error?.let { Text(reasonText(it), color = MaterialTheme.colorScheme.error) }
+				}
+			},
+			confirmButton = {
+				DialogButtons(
+					listOf(
+						DialogAction(stringResource(R.string.short_discard), DialogButtonKind.DANGER_OUTLINED) { vm.discard(c) },
+						DialogAction(stringResource(R.string.dictation_retry), DialogButtonKind.PRIMARY) { vm.retry(c) },
+					),
+				)
+			},
+		)
+	}
 }
 
 /*
  * Voice note: AAC in MPEG-4 (.m4a) into the cache, no length limit, explicit
- * stop (owner decision 2026-10-17). Leaving the dialog discards the take.
+ * stop (owner decision 2026-10-17). Annulla and back discard the take; the
+ * screen drawn anew (rotated, dark theme) ends it and keeps what was recorded.
  */
 @Composable
 private fun VoiceRecorderDialog(onDone: (File) -> Unit, onCancel: () -> Unit) {
@@ -300,12 +358,15 @@ private fun VoiceRecorderDialog(onDone: (File) -> Unit, onCancel: () -> Unit) {
 			}
 		}.getOrNull()
 	}
+	val activity = LocalActivity.current
 	DisposableEffect(Unit) {
 		startedMs = System.currentTimeMillis()
 		onDispose {
-			runCatching { recorder?.stop() }
+			val stopped = saved || runCatching { recorder?.stop() }.isSuccess
 			recorder?.release()
-			if (!saved)
+			if (!saved && stopped && recorder != null && activity?.isChangingConfigurations == true)
+				onDone(file)
+			else if (!saved)
 				file.delete()
 		}
 	}
@@ -317,6 +378,8 @@ private fun VoiceRecorderDialog(onDone: (File) -> Unit, onCancel: () -> Unit) {
 	}
 	AlertDialog(
 		onDismissRequest = onCancel,
+		/* a tap beside the dialog would throw the take away */
+		properties = DialogProperties(dismissOnClickOutside = false),
 		title = { Text(stringResource(R.string.att_add_voice)) },
 		text = {
 			Text(
@@ -330,9 +393,12 @@ private fun VoiceRecorderDialog(onDone: (File) -> Unit, onCancel: () -> Unit) {
 					DialogAction(stringResource(R.string.action_cancel), onClick = onCancel),
 					recorder?.let { r ->
 						DialogAction(stringResource(R.string.att_stop_save), DialogButtonKind.PRIMARY) {
-							runCatching { r.stop() }
-							saved = true
-							onDone(file)
+							/* stopped at once there is nothing recorded: stop() throws and the file is not a sound */
+							if (runCatching { r.stop() }.isSuccess) {
+								saved = true
+								onDone(file)
+							} else
+								onCancel()
 						}
 					},
 				),

@@ -8,9 +8,10 @@ import it.infraconsulting.activitytrack.AppContainer
 import it.infraconsulting.activitytrack.data.db.SegmentEntity
 import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
 import it.infraconsulting.activitytrack.domain.model.QuickAction
-import it.infraconsulting.activitytrack.notify.isTicking
 import it.infraconsulting.activitytrack.domain.model.SegmentKind
 import it.infraconsulting.activitytrack.notify.EntryLinks
+import it.infraconsulting.activitytrack.notify.isTicking
+import it.infraconsulting.activitytrack.notify.mostRecent
 import it.infraconsulting.activitytrack.ui.Screen
 import it.infraconsulting.activitytrack.ui.home.resumeKindOf
 import kotlinx.coroutines.flow.first
@@ -22,15 +23,15 @@ import kotlinx.coroutines.flow.first
  * (provisional choice 2026-10-17).
  */
 object QuickToggle {
-	/* Most recently changed running activity with a segment open (open entries are ordered by last update). */
-	suspend fun target(container: AppContainer): TimeEntryEntity? =
-		container.entries.openEntries.first().firstOrNull { it.isTicking }
+	/* The most recent running activity with a segment open. */
+	internal fun target(open: List<TimeEntryEntity>, segments: List<SegmentEntity>): TimeEntryEntity? =
+		mostRecent(open.filter { it.isTicking }, segments)
 
-	/* True when an entry was toggled, false when there is none to toggle. */
-	suspend fun toggle(container: AppContainer): Boolean {
-		val e = target(container) ?: return false
-		container.entries.quick(e.id, action(e, container.entries.segments(e.id).first()))
-		return true
+	/* The command a tap gives now and its activity, null when there is none to toggle. */
+	internal suspend fun offered(container: AppContainer): Pair<TimeEntryEntity, QuickAction>? {
+		val segments = container.entries.openEntrySegments.first()
+		val e = target(container.entries.openEntries.first(), segments) ?: return null
+		return e to action(e, segments.filter { it.entryId == e.id })
 	}
 
 	/* the tap's command: from a pause "Riprendi", the kind open before it (ACTIVITY-MODEL.md 3), else a pause */

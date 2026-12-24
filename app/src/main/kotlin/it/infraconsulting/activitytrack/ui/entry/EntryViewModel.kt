@@ -111,40 +111,43 @@ class EntryViewModel(
 		),
 	) != null
 
-	/* an activity not TODO: its descriptive fields */
-	fun save(d: EntryDetails, done: () -> Unit) {
-		if (missingRequired(d))
-			return fail(Reason.POLICY_REQUIRED)
-		run(done) { entries.updateDetails(entryId, d) }
+	private suspend fun stored(): TimeEntryEntity = entries.find(entryId) ?: throw ValidationException(Reason.NOT_FOUND)
+
+	/*
+	 * Salva stores the fields changed since the form [opened], over what the
+	 * activity holds now (FormMerge.kt): a sync or a command may have changed it.
+	 */
+	fun save(opened: TimeEntryEntity, d: EntryDetails, done: () -> Unit) = run(done) {
+		val merged = mergedDetails(opened, d, stored(), proposedLocality.value)
+		if (missingRequired(merged))
+			throw ValidationException(Reason.POLICY_REQUIRED)
+		entries.updateDetails(entryId, merged)
 	}
 
 	/* a TODO activity: the to-do fields and its planned segments as they are, then the rest of the details */
-	fun saveTodo(d: EntryDetails, t: TodoFields, done: () -> Unit) {
-		if (missingRequired(d))
-			return fail(Reason.POLICY_REQUIRED)
-		run(done) {
-			val e = entries.find(entryId) ?: throw ValidationException(Reason.NOT_FOUND)
-			entries.saveTodo(entryId, todoRequest(e, plannedOf(entries.segments(entryId).first())).copy(
-				companyId = d.companyId, clientId = d.clientId, activity = d.activity, notes = d.notes, roleId = d.roleId,
-				planEpochDay = t.planEpochDay, planStartMin = t.planStartMin, durationMin = t.durationMin,
-				dueEpochDay = t.dueEpochDay, dueTimeMin = t.dueTimeMin, priority = t.priority,
-			))
-			entries.updateDetails(entryId, d)
-		}
+	fun saveTodo(opened: TimeEntryEntity, d: EntryDetails, t: TodoFields, done: () -> Unit) = run(done) {
+		val e = stored()
+		val merged = mergedDetails(opened, d, e, proposedLocality.value)
+		if (missingRequired(merged))
+			throw ValidationException(Reason.POLICY_REQUIRED)
+		val f = mergedTodoFields(opened.todoFields(), t, e.todoFields())
+		entries.saveTodo(entryId, todoRequestOf(e, entries.segments(entryId).first()).copy(
+			companyId = merged.companyId, clientId = merged.clientId, activity = merged.activity, notes = merged.notes, roleId = merged.roleId,
+			planEpochDay = f.planEpochDay, planStartMin = f.planStartMin, durationMin = f.durationMin,
+			dueEpochDay = f.dueEpochDay, dueTimeMin = f.dueTimeMin, priority = f.priority,
+		))
+		entries.updateDetails(entryId, merged)
 	}
 
 	/* an absence: company (null = every company), kind, notes; its days are its segments */
-	fun saveAbsence(companyId: Long?, kind: AbsenceKind, notes: String, done: () -> Unit) =
-		run(done) { entries.updateAbsence(entryId, companyId, kind, notes) }
-
-	private fun plannedOf(segs: List<SegmentEntity>) =
-		segs.filter { it.planned && it.endUtcMs != null }.map { SegmentInput(it.kind, it.startUtcMs, it.endUtcMs!!, it.kmDeclared) }
-
-	private fun todoRequest(e: TimeEntryEntity, planned: List<SegmentInput>) = TodoRequest(
-		companyId = e.companyId, clientId = e.clientId, activity = e.activity, notes = e.notes, roleId = e.roleId,
-		dueEpochDay = e.dueEpochDay, dueTimeMin = e.dueTimeMin, planEpochDay = e.planEpochDay, planStartMin = e.planStartMin,
-		durationMin = e.durationMin, priority = e.priority, planned = planned, externalKey = e.externalKey, pluginFields = e.pluginFields,
-	)
+	fun saveAbsence(opened: TimeEntryEntity, companyId: Long?, kind: AbsenceKind, notes: String, done: () -> Unit) = run(done) {
+		val e = stored()
+		entries.updateAbsence(
+			entryId, changed(opened.companyId, companyId, e.companyId),
+			changed(opened.absenceKind ?: AbsenceKind.ABSENCE, kind, e.absenceKind ?: AbsenceKind.ABSENCE),
+			changed(opened.notes.orEmpty(), notes, e.notes.orEmpty()),
+		)
+	}
 
 	/* ------------------------------------------------------------ commands (3) */
 
@@ -181,7 +184,7 @@ class EntryViewModel(
 
 	fun askStop() {
 		clearError()
-		viewModelScope.launch {
+		run {
 			val choices = entries.returnChoices(entryId)
 			if (choices.isEmpty() && !editableTimes.value)
 				run { entries.stop(entryId) }
@@ -258,7 +261,7 @@ class EntryViewModel(
 	private val _deletion = MutableStateFlow<EntryRepository.Deletion?>(null)
 	val deletion = _deletion.asStateFlow()
 
-	fun askDelete() = viewModelScope.launch { _deletion.value = entries.deletion(entryId) }
+	fun askDelete() = run { _deletion.value = entries.deletion(entryId) }
 
 	fun cancelDelete() {
 		_deletion.value = null
@@ -282,7 +285,7 @@ class EntryViewModel(
 	private val _overlap = MutableStateFlow<OverlapPrompt?>(null)
 	val overlap = _overlap.asStateFlow()
 
-	private fun saveOrAsk(except: Long?, startMs: Long, endMs: Long, done: () -> Unit, save: suspend (Boolean) -> Unit) = run {
+	private fun saveOrAsk(except: Long?, startMs: Long, endMs: Long, done: () -> Unit, save: suspend (Boolean) -> Unit) = runOnce {
 		val conflicts = entries.segmentConflicts(entryId, except, startMs, endMs)
 		if (conflicts.isEmpty()) {
 			save(false)
@@ -305,25 +308,39 @@ class EntryViewModel(
 	fun addSegment(kind: SegmentKind, startMs: Long, endMs: Long, km: Double?, done: () -> Unit) {
 		val e = entry.value
 		if (e != null && e.status == ActivityStatus.TODO && e.kind == ActivityKind.ACTIVITY)
-			run(done) {
-				val current = entries.find(entryId) ?: throw ValidationException(Reason.NOT_FOUND)
-				val planned = plannedOf(entries.segments(entryId).first()) + SegmentInput(kind, startMs, endMs, km)
-				entries.saveTodo(entryId, todoRequest(current, planned))
+			runOnce(done) {
+				val request = todoRequestOf(stored(), entries.segments(entryId).first())
+				entries.saveTodo(entryId, request.copy(planned = request.planned + SegmentInput(kind, startMs, endMs, km)))
 			}
 		else
 			saveOrAsk(null, startMs, endMs, done) { resolve -> entries.addManualSegment(entryId, kind, startMs, endMs, km, resolve) }
 	}
 
-	/* [note] = the description of a pause (issue #28), null = unchanged */
-	fun updateSegment(segmentId: Long, startMs: Long, endMs: Long, km: Double?, note: String? = null, done: () -> Unit) =
-		saveOrAsk(segmentId, startMs, endMs, done) { resolve ->
-			entries.updateSegment(segmentId, startMs, endMs, km, resolve)
-			note?.let { entries.setSegmentNote(segmentId, it) }
-		}
+	private suspend fun segment(id: Long): SegmentEntity =
+		entries.segments(entryId).first().firstOrNull { it.id == id } ?: throw ValidationException(Reason.NOT_FOUND)
 
-	/* The running segment: only its start moves (issue #57). */
-	fun moveRunningStart(segmentId: Long, startMs: Long, done: () -> Unit) =
-		saveOrAsk(segmentId, startMs, EntryRepository.RUNNING_END, done) { resolve -> entries.moveRunningStart(segmentId, startMs, resolve) }
+	/*
+	 * A closed segment as edited over the one [opened], the values left alone
+	 * as they are stored now; [note] = the description of a pause (issue #28),
+	 * null = unchanged.
+	 */
+	fun updateSegment(opened: SegmentEntity, startMs: Long, endMs: Long, km: Double?, note: String? = null, done: () -> Unit) = run {
+		val s = segment(opened.id)
+		val start = changed(opened.startUtcMs, startMs, s.startUtcMs)
+		val end = changed(opened.endUtcMs, endMs, s.endUtcMs) ?: endMs
+		saveOrAsk(s.id, start, end, done) { resolve ->
+			entries.updateSegment(s.id, start, end, changed(opened.kmDeclared, km, s.kmDeclared), resolve)
+			if (note != null && note != opened.note.orEmpty())
+				entries.setSegmentNote(s.id, note)
+		}
+	}
+
+	/* The running segment: only its start moves (issue #57), when it was changed. */
+	fun moveRunningStart(opened: SegmentEntity, startMs: Long, done: () -> Unit) {
+		if (startMs == opened.startUtcMs)
+			return done()
+		saveOrAsk(opened.id, startMs, EntryRepository.RUNNING_END, done) { resolve -> entries.moveRunningStart(opened.id, startMs, resolve) }
+	}
 
 	fun setSegmentNote(segmentId: Long, note: String, done: () -> Unit) = run(done) { entries.setSegmentNote(segmentId, note) }
 
@@ -332,7 +349,7 @@ class EntryViewModel(
 	fun setTags(tags: List<String>) = run { entries.setTags(entryId, tags) }
 
 	/* a free tag of this activity kept in the master data, with its colour (issue #133) */
-	fun saveTag(tag: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = run(done) { masterRepo.saveTag(tag) }
+	fun saveTag(tag: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = runOnce(done) { masterRepo.saveTag(tag) }
 
 	/* Minutes of [day] taken by other segments (all activities, [except] left out): hatched in the grid. */
 	suspend fun busyOn(day: LocalDate, except: Long?, zone: ZoneId): List<IntRange> {
@@ -345,7 +362,7 @@ class EntryViewModel(
 		)
 	}
 
-	fun addRef(value: String, done: () -> Unit) = run(done) { entries.addExternalRef(entryId, value) }
+	fun addRef(value: String, done: () -> Unit) = runOnce(done) { entries.addExternalRef(entryId, value) }
 	fun removeRef(refId: Long) = run { entries.removeExternalRef(entryId, refId) }
 
 	companion object {

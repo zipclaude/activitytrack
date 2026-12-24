@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -46,23 +48,29 @@ import it.infraconsulting.activitytrack.ActivityTrackApp
 import it.infraconsulting.activitytrack.MainActivity
 import it.infraconsulting.activitytrack.R
 import it.infraconsulting.activitytrack.data.repo.ValidationException
-import it.infraconsulting.activitytrack.domain.model.QuickAction
 import it.infraconsulting.activitytrack.domain.activity.DisplayState
+import it.infraconsulting.activitytrack.domain.model.QuickAction
+import it.infraconsulting.activitytrack.domain.policy.Feature
+import it.infraconsulting.activitytrack.domain.policy.Policy
+import it.infraconsulting.activitytrack.notify.EntryLinks
+import it.infraconsulting.activitytrack.notify.commandLabel
 import it.infraconsulting.activitytrack.notify.displayedState
 import it.infraconsulting.activitytrack.notify.isTicking
-import it.infraconsulting.activitytrack.ui.common.displayName
-import it.infraconsulting.activitytrack.domain.model.SegmentKind
-import it.infraconsulting.activitytrack.notify.EntryLinks
 import it.infraconsulting.activitytrack.notify.ongoingActions
+import it.infraconsulting.activitytrack.notify.resumeAction
 import it.infraconsulting.activitytrack.ui.Screen
+import it.infraconsulting.activitytrack.ui.common.displayName
 import it.infraconsulting.activitytrack.ui.common.style
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 
 /*
  * Home-screen widgets (DESIGN §10, Glance). Nothing that needs a dialog runs
@@ -70,33 +78,44 @@ import kotlinx.coroutines.launch
  * commands on a running entry act directly, like the notification actions.
  */
 
-/* What the widgets show, read once per update. */
+/* What the widgets show. */
 private data class WidgetState(
 	val entryId: Long?,
 	val title: String,
-	val mode: SegmentKind?,
 	val state: DisplayState?,
 	val sinceMs: Long?,
-	/* what the buttons offer, from the state machine */
+	/* what the buttons offer, from the state machine; [resume] is the one called "Riprendi" */
 	val commands: List<QuickAction>,
+	val resume: QuickAction?,
+	/* the command of the 1×1 toggle, null when it opens the start screen */
+	val toggle: QuickAction?,
 	val recent: List<Pair<Long, String>>,
 )
 
-private suspend fun loadState(context: Context): WidgetState {
+/*
+ * The state from the database flows, read inside the composition: an update
+ * that reaches a Glance session still open does not call provideGlance again,
+ * so what was loaded there stayed as it was before the tap.
+ */
+private fun widgetStates(context: Context): Flow<WidgetState> {
 	val c = (context.applicationContext as ActivityTrackApp).container
-	val clients = c.masterData.clients.first().associateBy { it.id }
-	val companies = c.masterData.companies.first().associateBy { it.id }
-	val e = QuickToggle.target(c)
-	val recent = c.entries.clientLastUse.first()
-		.sortedByDescending { it.lastMs }
-		.mapNotNull { u -> clients[u.clientId]?.takeIf { !it.archived }?.let { it.id to it.name } }
-		.take(3)
-	if (e == null)
-		return WidgetState(null, context.getString(R.string.widget_no_activity), null, null, null, emptyList(), recent)
-	val shown = displayedState(e, c.entries.segments(e.id).first())
-	val title = e.clientId?.let { clients[it]?.name } ?: e.companyId?.let { companies[it]?.name }
-		?: context.getString(R.string.app_name)
-	return WidgetState(e.id, title, e.mode, shown.state, shown.since?.toEpochMilli(), ongoingActions(e), recent)
+	return combine(
+		c.entries.openEntries, c.entries.openEntrySegments, c.masterData.clients, c.masterData.companies, c.entries.clientLastUse,
+	) { entries, segments, clientList, companies, lastUse ->
+		val clients = clientList.associateBy { it.id }
+		val e = QuickToggle.target(entries, segments)
+		val recent = lastUse
+			.sortedByDescending { it.lastMs }
+			.mapNotNull { u -> clients[u.clientId]?.takeIf { !it.archived }?.let { it.id to it.name } }
+			.take(3)
+		if (e == null)
+			return@combine WidgetState(null, context.getString(R.string.widget_no_activity), null, null, emptyList(), null, null, recent)
+		val own = segments.filter { it.entryId == e.id }
+		val shown = displayedState(e, own)
+		val title = e.clientId?.let { clients[it]?.name } ?: companies.firstOrNull { it.id == e.companyId }?.name
+			?: context.getString(R.string.app_name)
+		WidgetState(e.id, title, shown.state, shown.since?.toEpochMilli(), ongoingActions(e), resumeAction(e, own), QuickToggle.action(e, own), recent)
+	}
 }
 
 private fun openScreen(context: Context, screen: Screen) =
@@ -110,10 +129,24 @@ private fun openScreen(context: Context, screen: Screen) =
 
 internal fun widgetOpenScreen(context: Context, screen: Screen): Action = openScreen(context, screen)
 
-/* the policy may switch the widgets off (issue #48): a note, a tap opens the app */
-internal suspend fun widgetsAllowed(context: Context): Boolean =
-	(context.applicationContext as it.infraconsulting.activitytrack.ActivityTrackApp).container.policies.now()
-		.enabled(it.infraconsulting.activitytrack.domain.policy.Feature.WIDGETS)
+/*
+ * A widget's content under the policy, which may switch the widgets off
+ * (issue #48): a note, a tap opens the app. [first] read in provideGlance, the
+ * later ones here, as the states.
+ */
+@Composable
+internal fun WidgetFrame(context: Context, first: Policy, content: @Composable (Policy) -> Unit) {
+	val policy by (context.applicationContext as ActivityTrackApp).container.policies.stored.collectAsState(first)
+	GlanceTheme { if (policy.enabled(Feature.WIDGETS)) content(policy) else DisabledWidget(context) }
+}
+
+internal suspend fun policyNow(context: Context): Policy = (context.applicationContext as ActivityTrackApp).container.policies.now()
+
+/*
+ * One start at a time: a second tap on a widget not redrawn yet waits here
+ * and finds what the first one started.
+ */
+internal val widgetStarts = Mutex()
 
 @Composable
 internal fun DisabledWidget(context: Context) {
@@ -134,19 +167,6 @@ class WidgetCommandAction : ActionCallback {
 		val c = (context.applicationContext as ActivityTrackApp).container
 		try {
 			c.entries.quick(parameters[ENTRY] ?: return, QuickAction.entries.firstOrNull { it.name == parameters[COMMAND] } ?: return)
-		} catch (e: ValidationException) {
-			/* stale widget or double tap: the repository refuses the command as NOT_ALLOWED */
-			Log.i("Widget", "ignored: ${e.message}")
-		}
-	}
-}
-
-/* 1×1 toggle (same as the tile). */
-class WidgetToggleAction : ActionCallback {
-	override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-		val c = (context.applicationContext as ActivityTrackApp).container
-		try {
-			QuickToggle.toggle(c)
 		} catch (e: ValidationException) {
 			/* stale widget or double tap: the repository refuses the command as NOT_ALLOWED */
 			Log.i("Widget", "ignored: ${e.message}")
@@ -179,10 +199,13 @@ internal fun clock(ms: Long): String {
 /* 4×1: running entry with its commands, or recent clients to start from. */
 class StatusWidget : GlanceAppWidget() {
 	override suspend fun provideGlance(context: Context, id: GlanceId) {
-		if (!widgetsAllowed(context))
-			return provideContent { GlanceTheme { DisabledWidget(context) } }
-		val s = loadState(context)
-		provideContent { GlanceTheme { StatusContent(context, s) } }
+		val policy = policyNow(context)
+		val states = widgetStates(context)
+		val first = states.first()
+		provideContent {
+			val s by states.collectAsState(first)
+			WidgetFrame(context, policy) { StatusContent(context, s) }
+		}
 	}
 
 	@Composable
@@ -220,7 +243,7 @@ class StatusWidget : GlanceAppWidget() {
 				for (cmd in s.commands) {
 					Spacer(GlanceModifier.width(6.dp))
 					CommandCircle(
-						cmd, 40, context.getString(commandLabel(cmd, s.mode)),
+						cmd, 40, context.getString(commandLabel(cmd, s.resume)),
 						actionRunCallback<WidgetCommandAction>(actionParametersOf(ENTRY to s.entryId, COMMAND to cmd.name)),
 					)
 				}
@@ -245,35 +268,30 @@ class StatusWidget : GlanceAppWidget() {
 /* 1×1: one coloured toggle; with nothing ACTIVE it opens the start screen. */
 class ToggleWidget : GlanceAppWidget() {
 	override suspend fun provideGlance(context: Context, id: GlanceId) {
-		if (!widgetsAllowed(context))
-			return provideContent { GlanceTheme { DisabledWidget(context) } }
-		val s = loadState(context)
+		val policy = policyNow(context)
+		val states = widgetStates(context)
+		val first = states.first()
 		provideContent {
-			GlanceTheme {
+			val s by states.collectAsState(first)
+			WidgetFrame(context, policy) {
 				Box(
 					modifier = GlanceModifier.fillMaxSize().appWidgetBackground(),
 					contentAlignment = Alignment.Center,
 				) {
-					when {
-						s.entryId == null ->
-							CommandCircle(QuickAction.WORK, 52, context.getString(R.string.start_action), openScreen(context, Screen.Start))
-						s.mode == SegmentKind.PAUSE ->
-							CommandCircle(QuickAction.WORK, 52, context.getString(R.string.cmd_resume), actionRunCallback<WidgetToggleAction>())
-						else ->
-							CommandCircle(QuickAction.PAUSE, 52, context.getString(R.string.cmd_pause), actionRunCallback<WidgetToggleAction>())
-					}
+					val id = s.entryId
+					val cmd = s.toggle
+					if (id == null || cmd == null)
+						CommandCircle(QuickAction.WORK, 52, context.getString(R.string.start_action), openScreen(context, Screen.Start))
+					else
+						/* the command shown, not "toggle": a second tap repeats it and is refused, instead of undoing the first */
+						CommandCircle(
+							cmd, 52, context.getString(commandLabel(cmd, s.resume)),
+							actionRunCallback<WidgetCommandAction>(actionParametersOf(ENTRY to id, COMMAND to cmd.name)),
+						)
 				}
 			}
 		}
 	}
-}
-
-internal fun commandLabel(cmd: QuickAction, mode: SegmentKind?): Int = when (cmd) {
-	QuickAction.WORK -> if (mode == SegmentKind.PAUSE) R.string.cmd_resume else R.string.cmd_work
-	QuickAction.TRAVEL -> R.string.cmd_travel
-	QuickAction.PAUSE -> R.string.cmd_pause
-	QuickAction.STOP -> R.string.cmd_stop
-	else -> R.string.cmd_stop
 }
 
 class StatusWidgetReceiver : GlanceAppWidgetReceiver() {

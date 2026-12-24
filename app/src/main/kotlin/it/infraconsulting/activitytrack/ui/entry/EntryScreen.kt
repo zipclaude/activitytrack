@@ -112,8 +112,6 @@ import it.infraconsulting.activitytrack.ui.common.fieldLabel
 import it.infraconsulting.activitytrack.ui.common.fieldShown
 import it.infraconsulting.activitytrack.ui.common.formatMin
 import it.infraconsulting.activitytrack.ui.common.hmOf
-import it.infraconsulting.activitytrack.ui.common.parseDate
-import it.infraconsulting.activitytrack.ui.common.parseHhMm
 import it.infraconsulting.activitytrack.ui.common.reasonText
 import it.infraconsulting.activitytrack.ui.common.tagColor
 import it.infraconsulting.activitytrack.ui.masterdata.ContactsViewModel
@@ -177,6 +175,8 @@ private fun EntryForm(initial: TimeEntryEntity, vm: EntryViewModel, onBack: () -
 	/* follows the state: a TODO started here stops showing its plan */
 	val todo = !absence && e.status == ActivityStatus.TODO
 
+	/* what the form started from: Salva stores only what differs from it */
+	val opened = remember { initial }
 	var companyId by remember { mutableStateOf(initial.companyId) }
 	var clientId by remember { mutableStateOf(initial.clientId) }
 	var roleId by remember { mutableStateOf(initial.roleId) }
@@ -193,6 +193,8 @@ private fun EntryForm(initial: TimeEntryEntity, vm: EntryViewModel, onBack: () -
 	var dueDate by remember { mutableStateOf(initial.dueEpochDay?.let { LocalDate.ofEpochDay(it).toString() }.orEmpty()) }
 	var dueTime by remember { mutableStateOf(initial.dueTimeMin?.let(::formatMin).orEmpty()) }
 	var priority by remember { mutableStateOf(Priority.of(initial.priority)) }
+	/* a plan needs a day: the time without it is flagged on its field after Salva */
+	var planDayMissing by remember { mutableStateOf(false) }
 	var absenceKind by remember { mutableStateOf(initial.absenceKind ?: AbsenceKind.ABSENCE) }
 	/* quick add of master data (issue #37) */
 	var addClient by remember { mutableStateOf(false) }
@@ -233,16 +235,20 @@ private fun EntryForm(initial: TimeEntryEntity, vm: EntryViewModel, onBack: () -
 	fun save() {
 		vm.clearError()
 		when {
-			absence -> vm.saveAbsence(companyId, absenceKind, notes, onBack)
+			absence -> vm.saveAbsence(opened, companyId, absenceKind, notes, onBack)
 			todo -> {
-				val pd = planDate.takeIf { it.isNotBlank() }?.let { parseDate(it) ?: return vm.invalid(Reason.INVALID_DATE) }
-				val pt = planTime.takeIf { it.isNotBlank() }?.let { parseHhMm(it)?.takeIf { m -> m < 1440 } ?: return vm.invalid(Reason.INVALID_TIME) }
-				val du = duration.trim().takeIf { it.isNotEmpty() }?.let { it.toIntOrNull() ?: return vm.invalid(Reason.INVALID_TIME_RANGE) }
-				val dd = dueDate.takeIf { it.isNotBlank() }?.let { parseDate(it) ?: return vm.invalid(Reason.INVALID_DATE) }
-				val dt = dueTime.takeIf { it.isNotBlank() }?.let { parseHhMm(it)?.takeIf { m -> m < 1440 } ?: return vm.invalid(Reason.INVALID_TIME) }
-				vm.saveTodo(details(), TodoFields(pd?.toEpochDay(), pt, du, dd?.toEpochDay(), dt, priority.value), onBack)
+				if (planDate.isBlank() && planTime.isNotBlank()) {
+					planDayMissing = true
+					return
+				}
+				when (val t = typedTodo(planDate, planTime, duration, dueDate, dueTime, priority.value)) {
+					is TypedTodo.Read -> vm.saveTodo(opened, details(), t.fields, onBack)
+					TypedTodo.BadDate -> vm.invalid(Reason.INVALID_DATE)
+					TypedTodo.BadTime -> vm.invalid(Reason.INVALID_TIME)
+					TypedTodo.BadLength -> vm.invalid(Reason.INVALID_TIME_RANGE)
+				}
 			}
-			else -> vm.save(details(), onBack)
+			else -> vm.save(opened, details(), onBack)
 		}
 	}
 
@@ -290,7 +296,8 @@ private fun EntryForm(initial: TimeEntryEntity, vm: EntryViewModel, onBack: () -
 							onAddClient = { addClient = true }, onAddPreset = { addPreset = true }, onAddRole = { addRole = true },
 						)
 					if (todo) {
-						DateField(stringResource(R.string.todo_field_plan_date), planDate, { planDate = it }, clearable = true)
+						DateField(stringResource(R.string.todo_field_plan_date), planDate, { planDate = it }, clearable = true,
+							error = stringResource(R.string.todo_plan_date_missing).takeIf { planDayMissing && planDate.isBlank() && planTime.isNotBlank() })
 						TimeField(stringResource(R.string.todo_plan_time_optional), planTime, { planTime = it }, clearable = true)
 						if (planTime.isNotBlank())
 							TextInput(stringResource(R.string.todo_field_duration), duration, { duration = it }, KeyboardType.Number, importance = Importance.OPTIONAL)

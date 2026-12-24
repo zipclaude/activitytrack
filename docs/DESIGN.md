@@ -244,7 +244,8 @@ Algorithms to add:
 ### 6.3 Periodic work
 - `BackupWorker` (WorkManager, 24 h, constraint battery-not-low).
 - `GeoEnrichWorker` (network constraint): reverse geocoding and OSRM km for
-  samples recorded offline.
+  samples recorded offline. OSRM's HTTP 4xx (no route) is an answer; after 3
+  failures in a row the pass stops asking and is tried again, 8 times at most.
 
 ### 6.4 Track map, export and clean-up (issue #155)
 - `:core:domain` `track`: `TrackEntry` / `TrackSegment` / `TrackPoint` (the samples
@@ -334,7 +335,8 @@ HTTP via `HttpURLConnection` + kotlinx coroutines (no extra client library).
 
 - Glance widgets (`quick/Widgets.kt`): 4×1 running entry with coloured
   commands (ActionCallback → repository) and €, or recent clients (open the
-  start screen); 1×1 toggle. Refreshed by `NotificationSync`.
+  start screen); 1×1 toggle. Refreshed by `NotificationSync`. Each button carries
+  an explicit command, never "toggle" (stale widgets, double taps).
 - `ToggleTileService`: active tile, WORK/PAUSE of the most recent ACTIVE
   entry, start screen otherwise; added via `StatusBarManager.requestAddTileService`.
 - `ClientShortcuts`: 4 dynamic shortcuts; static "Expense" shortcut

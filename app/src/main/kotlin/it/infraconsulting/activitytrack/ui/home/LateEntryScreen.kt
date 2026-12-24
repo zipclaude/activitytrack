@@ -34,10 +34,16 @@ import java.time.LocalDate
 import java.time.LocalTime
 
 class LateEntryViewModel(private val entries: EntryRepository) : ActionViewModel() {
-	fun save(day: LocalDate, time: String, done: () -> Unit) = run(done) {
+	private var saved = false
+
+	/* once: the screen takes a second tap while it closes, which recorded the absence twice */
+	fun save(day: LocalDate, time: String, done: () -> Unit) = runOnce(done) {
+		if (saved)
+			throw ValidationException(ValidationException.Reason.NOT_ALLOWED)
 		val min = parseHhMm(time)?.takeIf { it < 24 * 60 }
 			?: throw ValidationException(ValidationException.Reason.INVALID_TIME)
 		entries.recordLateEntry(day, min)
+		saved = true
 	}
 }
 

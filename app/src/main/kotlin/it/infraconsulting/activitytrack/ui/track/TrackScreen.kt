@@ -123,6 +123,9 @@ class TrackViewModel(private val c: AppContainer, private val entryId: Long?) : 
 
 	fun setTravelOnly(v: Boolean) = change { it.copy(travelOnly = v) }
 
+	/* the share sheet was opened: not again when the screen is drawn anew or returned to */
+	fun shared() = _action.update { if (it is TrackAction.Exported) it.copy(share = false) else it }
+
 	fun clearAction() {
 		_action.value = TrackAction.Idle
 	}
@@ -219,13 +222,15 @@ fun TrackScreen(entryId: Long?, onBack: () -> Unit, onOpenEntry: (Long) -> Unit)
 	LaunchedEffect(ui.tracks) { selected = null }
 	LaunchedEffect(action) {
 		val a = action
-		if (a is TrackAction.Exported && a.share)
+		if (a is TrackAction.Exported && a.share) {
+			vm.shared()
 			context.startActivity(
 				Intent.createChooser(
 					Intent(Intent.ACTION_SEND).setType(a.mime).putExtra(Intent.EXTRA_STREAM, a.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
 					null,
 				),
 			)
+		}
 	}
 
 	val locale = LocalConfiguration.current.locales[0]

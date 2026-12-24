@@ -7,6 +7,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeParseException
+import java.time.temporal.ChronoUnit
 
 /* ISO date (yyyy-mm-dd) or null. */
 fun parseDate(s: String): LocalDate? =
@@ -17,12 +18,44 @@ fun parseDate(s: String): LocalDate? =
 	}
 
 /*
- * Local [startMin]..[endMin] on [date] as UTC epoch ms; an end not after the
- * start falls on the next day (night segments, e.g. 22:00-01:30).
+ * Local [startMin]..[endMin] on [date] as UTC epoch ms; an end before the
+ * start falls on the next day (night segments, e.g. 22:00-01:30), midnight to
+ * midnight is the whole day. Any other pair of equal times is an empty range,
+ * which the repository refuses: taken as the next day it made 24 hours.
  */
 fun localRange(date: LocalDate, startMin: Int, endMin: Int, zone: ZoneId): Pair<Long, Long> {
-	val endDay = if (endMin <= startMin) date.plusDays(1) else date
+	val endDay = if (endMin < startMin || (startMin == 0 && endMin == 0)) date.plusDays(1) else date
 	return date.atMinute(startMin, zone).toEpochMilli() to endDay.atMinute(endMin, zone).toEpochMilli()
+}
+
+/*
+ * The range typed over a recorded [startMs]..[endMs]. The fields show whole
+ * minutes and no end day, so what the user left alone keeps its recorded
+ * instant (its seconds, its day): opened and saved, a segment stays as it is,
+ * even one within a minute or longer than a day. A new date alone moves it whole.
+ */
+fun editedRange(startMs: Long, endMs: Long, date: LocalDate, startMin: Int, endMin: Int, zone: ZoneId): Pair<Long, Long> {
+	val start = Instant.ofEpochMilli(startMs).atZone(zone)
+	val end = Instant.ofEpochMilli(endMs).atZone(zone)
+	val sameDate = date == start.toLocalDate()
+	val sameStart = startMin == start.hour * 60 + start.minute
+	val sameEnd = endMin == end.hour * 60 + end.minute
+	if (sameStart && sameEnd) {
+		if (sameDate)
+			return startMs to endMs
+		val days = ChronoUnit.DAYS.between(start.toLocalDate(), end.toLocalDate())
+		return date.atTime(start.toLocalTime()).atZone(zone).toInstant().toEpochMilli() to
+			date.plusDays(days).atTime(end.toLocalTime()).atZone(zone).toInstant().toEpochMilli()
+	}
+	val (from, to) = localRange(date, startMin, endMin, zone)
+	val newStart = if (sameDate && sameStart) startMs else from
+	return newStart to (if (sameDate && sameEnd && endMs > newStart) endMs else to)
+}
+
+/* The start typed over a recorded [startMs]: the same date and minute keep its instant. */
+fun editedStart(startMs: Long, date: LocalDate, startMin: Int, zone: ZoneId): Long {
+	val start = Instant.ofEpochMilli(startMs).atZone(zone)
+	return if (date == start.toLocalDate() && startMin == start.hour * 60 + start.minute) startMs else date.atMinute(startMin, zone).toEpochMilli()
 }
 
 /* "HH:MM" of [ms] in [zone]. */

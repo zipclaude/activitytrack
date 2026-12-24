@@ -876,4 +876,6 @@ Enviadas: %5$d, actualizadas: %6$d, borradas: %7$d</string>
   <string name="plugin_send_unsure">Sin respuesta durante el envío: el registro puede haber llegado (%1$s). Míralo en el sistema de gestión antes de sincronizar de nuevo, o podría estar dos veces.</string>
   <string name="policy_waiting_title">Nueva política aún no aplicada</string>
   <string name="policy_waiting_text">No se pudo escribir en la carpeta de datos la copia de seguridad previa a una nueva política: está llena o ya no es accesible. La política se aplica en la próxima comprobación, cuando la copia se complete.</string>
+  <string name="undo_failed">No se ha deshecho: ha cambiado entretanto.</string>
+  <string name="att_not_saved">No se ha guardado. Lo capturado sigue aquí: vuelve a intentarlo o descártalo.</string>
 </resources>

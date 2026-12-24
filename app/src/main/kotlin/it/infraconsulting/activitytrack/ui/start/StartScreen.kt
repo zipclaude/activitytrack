@@ -276,7 +276,9 @@ fun StartScreen(
 			text = {
 				Column {
 					Text(stringResource(R.string.future_text))
-					TextButton(onClick = { vm.answerFuture(StartViewModel.FutureChoice.PLAN) }) { Text(stringResource(R.string.future_plan, at)) }
+					/* a to-do has no recorded segments: planned, the ones typed here would be lost */
+					if (f.segments.isEmpty())
+						TextButton(onClick = { vm.answerFuture(StartViewModel.FutureChoice.PLAN) }) { Text(stringResource(R.string.future_plan, at)) }
 					TextButton(onClick = { vm.answerFuture(StartViewModel.FutureChoice.NOW) }) { Text(stringResource(R.string.future_now)) }
 					TextButton(onClick = { vm.answerFuture(StartViewModel.FutureChoice.YESTERDAY) }) { Text(stringResource(R.string.future_yesterday, at)) }
 				}

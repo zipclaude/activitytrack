@@ -21,8 +21,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -49,6 +49,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import it.infraconsulting.activitytrack.R
+import it.infraconsulting.activitytrack.connect.plugin.RequiredFields
+import it.infraconsulting.activitytrack.data.db.EntryTagEntity
 import it.infraconsulting.activitytrack.data.db.SegmentEntity
 import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
 import it.infraconsulting.activitytrack.data.repo.EntryRepository
@@ -58,7 +60,6 @@ import it.infraconsulting.activitytrack.data.settings.SettingsRepository
 import it.infraconsulting.activitytrack.domain.activity.DisplayState
 import it.infraconsulting.activitytrack.domain.model.SegmentKind
 import it.infraconsulting.activitytrack.domain.policy.EntrySource
-import it.infraconsulting.activitytrack.connect.plugin.RequiredFields
 import it.infraconsulting.activitytrack.domain.policy.Feature
 import it.infraconsulting.activitytrack.domain.settings.GestureSettings
 import it.infraconsulting.activitytrack.ui.LocalCompact
@@ -82,15 +83,20 @@ import it.infraconsulting.activitytrack.ui.start.AbsenceDialog
 import it.infraconsulting.activitytrack.ui.start.TodoDialog
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /* The activities the creation buttons make: [TODO] and [ABSENCE] open their dialogs, [WORK] the start dialog; Viaggio starts at once. */
 enum class CreateMode { TODO, WORK, ABSENCE }
@@ -151,24 +157,31 @@ class HomeViewModel(
 
 	/*
 	 * The closed activities: those with their last segment ending in the last
-	 * 31 days (the largest window offered), and the tasks ticked off in the
-	 * same period (closed without any segment). The window and the company/tag filters are
-	 * applied on top of it.
+	 * 31 days (the largest window offered), the tasks ticked off in the
+	 * same period (closed without any segment), and whatever their age the
+	 * incomplete ones, which wait for the user. The window and the company/tag
+	 * filters are applied on top of it.
 	 */
 	private val closedFrom = System.currentTimeMillis() - 31L * 24 * 60 * 60 * 1000
 	val closed = combine(
 		combine(
-			entries.closedEntriesSince(closedFrom, CLOSED_LIMIT), entries.closedSegmentsSince(closedFrom, CLOSED_LIMIT),
-			entries.closedTagsSince(closedFrom, CLOSED_LIMIT), ::Triple,
+			combine(
+				entries.closedEntriesSince(closedFrom, CLOSED_LIMIT), entries.closedSegmentsSince(closedFrom, CLOSED_LIMIT),
+				entries.closedTagsSince(closedFrom, CLOSED_LIMIT), ::Triple,
+			),
+			/* the same lists again and again while something runs: worked on only when they change */
+			combine(entries.maybeIncomplete(), entries.maybeIncompleteSegments(), entries.maybeIncompleteTags(), ::Triple).distinctUntilChanged(),
+			::withOlder,
 		),
 		combine(entries.tickedSince(closedFrom, CLOSED_LIMIT), entries.tickedTagsSince(closedFrom, CLOSED_LIMIT), ::Pair),
 		master.clients, master.companies, required,
-	) { (list, segs, tags), (ticked, tickedTags), clients, companies, check ->
+	) { (list, segs, tags, older), (ticked, tickedTags), clients, companies, check ->
 		val cl = clients.associateBy { it.id }
 		val co = companies.associateBy { it.id }
 		val bySeg = segs.groupBy { it.entryId }
 		val byTag = (tags + tickedTags).groupBy { it.entryId }
 		val perList = check.fresh()
+		val now = Instant.now()
 		(list + ticked).map { e ->
 			EntryCard(
 				e, e.clientId?.let { cl[it]?.name }, e.companyId?.let { co[it]?.name }, bySeg[e.id].orEmpty(),
@@ -177,8 +190,8 @@ class HomeViewModel(
 				endUtcMs = bySeg[e.id].orEmpty().maxOfOrNull { it.endUtcMs ?: 0L }?.takeIf { it > 0 },
 				missingRequired = perList.missing(e),
 			)
-		}
-	}.state(null)
+		}.filter { it.entry.id !in older || it.displayed(now).state == DisplayState.INCOMPLETE }
+	}.flowOn(Dispatchers.Default).state(null)
 
 	/* no client yet (issue #98): the Home shows how to begin; null while loading */
 	val hasClients = master.clients.map { l -> l.any { !it.archived } }.state(null)
@@ -206,12 +219,20 @@ class HomeViewModel(
 	/*
 	 * Viaggio (owner, 2026-10-18: it starts at once): an anonymous activity
 	 * with an open TRAVEL segment, the company proposed as for a new one;
-	 * arrival or the detail screen sets the client later.
+	 * arrival or the detail screen sets the client later. [seen] are the
+	 * running activities on the screen: with another one the tap is a second
+	 * one, given before the first travel showed up.
 	 */
-	fun startTravel() = run {
-		val p = entries.startProposal(master.knownSites())
-		entries.start(StartRequest(SegmentKind.TRAVEL, clientId = null, companyId = p.companyId, locationKind = p.locationKind), emptyMap())
+	fun startTravel(seen: Set<Long>) = run {
+		starting.withLock {
+			if (entries.openEntries.first().any { it.id !in seen })
+				return@withLock
+			val p = entries.startProposal(master.knownSites())
+			entries.start(StartRequest(SegmentKind.TRAVEL, clientId = null, companyId = p.companyId, locationKind = p.locationKind), emptyMap())
+		}
 	}
+
+	private val starting = Mutex()
 
 	/* a to-do ticked off, "Annulla" puts it back to do (untick) */
 	fun tick(e: TimeEntryEntity, title: String) = run({
@@ -230,6 +251,21 @@ class HomeViewModel(
 	companion object {
 		private const val CLOSED_LIMIT = 200
 	}
+}
+
+/* The closed activities the Home works on; [older] the ones there only if they are incomplete. */
+private data class ClosedRows(val entries: List<TimeEntryEntity>, val segments: List<SegmentEntity>, val tags: List<EntryTagEntity>, val older: Set<Long>)
+
+private fun withOlder(
+	recent: Triple<List<TimeEntryEntity>, List<SegmentEntity>, List<EntryTagEntity>>,
+	maybe: Triple<List<TimeEntryEntity>, List<SegmentEntity>, List<EntryTagEntity>>,
+): ClosedRows {
+	val have = recent.first.map { it.id }.toSet()
+	val older = maybe.first.map { it.id }.filter { it !in have }.toSet()
+	return ClosedRows(
+		recent.first + maybe.first.filter { it.id in older }, recent.second + maybe.second.filter { it.entryId in older },
+		recent.third + maybe.third.filter { it.entryId in older }, older,
+	)
 }
 
 /*
@@ -279,9 +315,9 @@ fun HomeScreen(
 		}
 	}
 	/* the company filter on the running activities too, when chosen (issue #44) */
-	val company = settings?.todoCompanyFilter
-	val only = company?.takeIf { settings?.homeFilterEntries == true }
-	val cards = if (only == null) allCards else allCards.filter { it.entry.companyId == only }
+	val companies by vm.companies.collectAsState()
+	val company = companyFilter(settings?.todoCompanyFilter, companies)
+	val cards = runningShown(allCards, company?.takeIf { settings?.homeFilterEntries == true })
 	val big = cards.firstOrNull { it.entry.id == selected } ?: cards.firstOrNull()
 	val small = cards.filter { it !== big }
 
@@ -293,7 +329,6 @@ fun HomeScreen(
 	val absenceCards = loadedAbsences.orEmpty()
 	/* until every flow has emitted once, a spinner: the empty texts were shown for ~3 s at a cold start */
 	val loading = loadedCards == null || loadedTodos == null || loadedClosed == null || loadedAbsences == null || settings == null
-	val companies by vm.companies.collectAsState()
 	val allTags by vm.tags.collectAsState()
 	var tag by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -314,8 +349,9 @@ fun HomeScreen(
 
 	/* Viaggio: while working it asks whether the work is done (3); otherwise an anonymous travel starts at once */
 	val travel: () -> Unit = {
-		val working = big?.entry?.takeIf { it.mode == SegmentKind.WORK }
-		if (working != null) run(working, RunAction.Go(SegmentKind.TRAVEL)) else vm.startTravel()
+		/* any activity at work, not only the one in the big card */
+		val working = workingOne(big, allCards)
+		if (working != null) run(working, RunAction.Go(SegmentKind.TRAVEL)) else vm.startTravel(allCards.map { it.entry.id }.toSet())
 	}
 	val buttons = listOfNotNull(
 		CreateButton(DisplayState.TODO, R.string.state_todo) { openCreate(CreateMode.TODO) }.takeIf { showPlanned },

@@ -875,4 +875,6 @@ Gesendet: %5$d, aktualisiert: %6$d, gelöscht: %7$d</string>
   <string name="plugin_send_unsure">Keine Antwort beim Senden: Der Eintrag ist vielleicht angekommen (%1$s). Sieh im Verwaltungssystem nach, bevor du erneut synchronisierst, sonst könnte er doppelt vorhanden sein.</string>
   <string name="policy_waiting_title">Neue Richtlinie noch nicht angewendet</string>
   <string name="policy_waiting_text">Die Sicherung vor einer neuen Richtlinie konnte nicht in den Datenordner geschrieben werden: Er ist voll oder nicht mehr zugänglich. Die Richtlinie wird bei der nächsten Prüfung angewendet, sobald die Sicherung gelingt.</string>
+  <string name="undo_failed">Nicht rückgängig gemacht: Sie wurde inzwischen geändert.</string>
+  <string name="att_not_saved">Nicht gespeichert. Die Aufnahme ist noch da: erneut versuchen oder verwerfen.</string>
 </resources>

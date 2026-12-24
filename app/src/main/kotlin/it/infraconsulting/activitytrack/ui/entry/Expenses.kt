@@ -3,11 +3,11 @@
 package it.infraconsulting.activitytrack.ui.entry
 
 import android.content.Context
-import it.infraconsulting.activitytrack.data.repo.isActive
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,10 +33,6 @@ import androidx.core.content.FileProvider
 import androidx.core.net.toUri
 import it.infraconsulting.activitytrack.ActivityTrackApp
 import it.infraconsulting.activitytrack.R
-import it.infraconsulting.activitytrack.ui.common.Importance
-import androidx.compose.foundation.layout.Box
-import it.infraconsulting.activitytrack.ui.common.MAGENTA
-import it.infraconsulting.activitytrack.ui.common.ColoredActionButton
 import it.infraconsulting.activitytrack.data.db.AttachmentKind
 import it.infraconsulting.activitytrack.data.db.ExpenseEntity
 import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
@@ -46,14 +42,18 @@ import it.infraconsulting.activitytrack.data.repo.MasterDataRepository
 import it.infraconsulting.activitytrack.data.repo.ValidationException
 import it.infraconsulting.activitytrack.data.repo.ValidationException.Reason
 import it.infraconsulting.activitytrack.data.settings.SettingsRepository
+import it.infraconsulting.activitytrack.notify.mostRecent
 import it.infraconsulting.activitytrack.ui.ActionViewModel
 import it.infraconsulting.activitytrack.ui.appViewModel
+import it.infraconsulting.activitytrack.ui.common.ColoredActionButton
 import it.infraconsulting.activitytrack.ui.common.EditDialog
 import it.infraconsulting.activitytrack.ui.common.EmptyText
+import it.infraconsulting.activitytrack.ui.common.Importance
+import it.infraconsulting.activitytrack.ui.common.MAGENTA
 import it.infraconsulting.activitytrack.ui.common.RowIcon
 import it.infraconsulting.activitytrack.ui.common.ScreenScaffold
-import it.infraconsulting.activitytrack.ui.common.SmallListRow
 import it.infraconsulting.activitytrack.ui.common.SectionHeader
+import it.infraconsulting.activitytrack.ui.common.SmallListRow
 import it.infraconsulting.activitytrack.ui.common.TextInput
 import it.infraconsulting.activitytrack.ui.common.parseDecimal
 import it.infraconsulting.activitytrack.ui.common.reasonText
@@ -63,7 +63,9 @@ import java.math.RoundingMode
 import java.text.NumberFormat
 import java.util.Currency
 import java.util.UUID
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 
 /* Expenses of entries (SPEC §4): EUR amount, description, optional receipt photo. */
 class ExpenseViewModel(
@@ -73,28 +75,49 @@ class ExpenseViewModel(
 ) : ActionViewModel() {
 	fun expenses(entryId: Long) = entries.expenses(entryId).state(emptyList())
 
+	/* a save under way: a second tap would record the expense twice */
+	var saving = false
+		private set
+
+	/* the receipt already in the folder when the expense itself was refused: not copied again */
+	private var stored: Pair<File, Long>? = null
+
 	/*
 	 * Validates first, then copies the receipt from the cache and records
-	 * the expense: an invalid form leaves no orphan receipt.
+	 * the expense: an invalid form leaves no orphan receipt. To the end even
+	 * when the screen is left; the photo goes only once the expense is there,
+	 * so after a failure Salva can be tapped again.
 	 */
-	fun save(entryId: Long, amount: String, description: String, receipt: File?, done: () -> Unit) = run(done) {
+	fun save(entryId: Long, amount: String, description: String, receipt: File?, done: () -> Unit) {
+		if (saving)
+			return
+		saving = true
+		run(done) {
+			try {
+				withContext(NonCancellable) { store(entryId, amount, description, receipt) }
+			} finally {
+				saving = false
+			}
+		}
+	}
+
+	private suspend fun store(entryId: Long, amount: String, description: String, receipt: File?) {
 		val cents = parseDecimal(amount)?.let { BigDecimal.valueOf(it).movePointRight(2).setScale(0, RoundingMode.HALF_UP).toLong() }
 			?.takeIf { it > 0 } ?: throw ValidationException(Reason.INVALID_AMOUNT)
 		if (description.isBlank())
 			throw ValidationException(Reason.BLANK_VALUE)
 		val receiptId = receipt?.let { f ->
-			try {
+			stored?.takeIf { it.first == f }?.second ?: try {
 				val tree = settings.current().rootUri?.toUri() ?: throw ValidationException(Reason.STORAGE)
-				attachments.add(tree, entryId, AttachmentKind.RECEIPT, Uri.fromFile(f), "image/jpeg", "jpg")
+				attachments.add(tree, entryId, AttachmentKind.RECEIPT, Uri.fromFile(f), "image/jpeg", "jpg").also { stored = f to it }
 			} catch (e: ValidationException) {
 				throw e
 			} catch (e: Exception) {
 				throw ValidationException(Reason.STORAGE, e.message)
-			} finally {
-				f.delete()
 			}
 		}
 		entries.addExpense(entryId, cents, description, receiptId)
+		receipt?.delete()
 	}
 
 	fun delete(e: ExpenseEntity) = run { entries.deleteExpense(e.id) }
@@ -115,7 +138,8 @@ private fun expenseViewModel(entryId: Long) =
 @Composable
 fun ExpenseAdder(entryId: Long, request: AddRequest?, onHandled: () -> Unit) {
 	val vm = expenseViewModel(entryId)
-	var adding by remember { mutableStateOf(false) }
+	/* saved: the camera may cost the app its process, and the receipt waits in the dialog */
+	var adding by rememberSaveable { mutableStateOf(false) }
 	androidx.compose.runtime.LaunchedEffect(request) {
 		if (request == AddRequest.EXPENSE) {
 			vm.clearError()
@@ -125,7 +149,7 @@ fun ExpenseAdder(entryId: Long, request: AddRequest?, onHandled: () -> Unit) {
 	}
 	if (adding) {
 		val error by vm.error.collectAsState()
-		ExpenseFormDialog(error, onDismiss = { adding = false }) { amount, text, receipt ->
+		ExpenseFormDialog(error, { vm.saving }, onDismiss = { adding = false }) { amount, text, receipt ->
 			vm.save(entryId, amount, text, receipt) { adding = false }
 		}
 	}
@@ -194,14 +218,19 @@ private fun receiptFile(context: Context): File =
 	File(context.cacheDir, "captures").apply { mkdirs() }.let { File(it, "${UUID.randomUUID()}.jpg") }
 
 @Composable
-private fun ExpenseFormDialog(error: Reason?, onDismiss: () -> Unit, onSave: (String, String, File?) -> Unit) {
+private fun ExpenseFormDialog(error: Reason?, saving: () -> Boolean, onDismiss: () -> Unit, onSave: (String, String, File?) -> Unit) {
 	var amount by rememberSaveable { mutableStateOf("") }
 	var description by rememberSaveable { mutableStateOf("") }
 	var receipt by rememberSaveable { mutableStateOf<String?>(null) }
 	EditDialog(
 		title = stringResource(R.string.expense_add),
 		error = error,
-		onDismiss = { receipt?.let { File(it).delete() }; onDismiss() },
+		onDismiss = {
+			/* being copied into the folder: the save removes it */
+			if (!saving())
+				receipt?.let { File(it).delete() }
+			onDismiss()
+		},
 		onConfirm = { onSave(amount, description, receipt?.let(::File)) },
 	) {
 		ExpenseFields(amount, { amount = it }, description, { description = it }, receipt) { receipt = it }
@@ -246,8 +275,7 @@ fun QuickExpenseScreen(onBack: () -> Unit) {
 }
 
 private suspend fun quickTarget(entries: EntryRepository, master: MasterDataRepository): Pair<TimeEntryEntity, String>? {
-	val open = entries.openEntries.first()
-	val e = open.firstOrNull { it.isActive() } ?: open.firstOrNull() ?: return null
+	val e = mostRecent(entries.openEntries.first(), entries.openEntrySegments.first()) ?: return null
 	val name = e.clientId?.let { master.client(it)?.name } ?: e.companyId?.let { master.company(it)?.name } ?: ""
 	return e to name
 }

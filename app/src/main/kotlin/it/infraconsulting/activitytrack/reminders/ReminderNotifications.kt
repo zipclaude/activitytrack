@@ -117,7 +117,7 @@ object ReminderNotifications {
 			.setCategory(Notification.CATEGORY_REMINDER)
 			.setWhen(startMs)
 			.addAction(action(context.getString(R.string.action_start_entry), EntryLinks.openScreen(context, Screen.StartFromTodo(todoId), -(rc + 2))))
-			.addAction(action(context.getString(R.string.action_postpone, snoozeMin), ActionReceiver.postponeTodo(context, todoId)))
+			.addAction(action(context.getString(R.string.action_postpone, snoozeMin), ActionReceiver.postponeTodo(context, todoId, startMs)))
 			.addAction(action(context.getString(R.string.action_replan), EntryLinks.openScreen(context, Screen.Todo(todoId), -(rc + 3))))
 			.build()
 	}

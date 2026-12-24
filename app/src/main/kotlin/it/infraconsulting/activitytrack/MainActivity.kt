@@ -2,25 +2,6 @@
 /* SPDX-FileCopyrightText: 2026 Flavio Visentin <flavio-activitytrack@infraconsulting.it> */
 package it.infraconsulting.activitytrack
 
-import androidx.compose.ui.platform.LocalResources
-import androidx.lifecycle.lifecycleScope
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.launch
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.unit.dp
-import it.infraconsulting.activitytrack.ui.common.Undo
-import it.infraconsulting.activitytrack.ui.common.pulledBackNotices
-import kotlinx.coroutines.flow.collectLatest
-import it.infraconsulting.activitytrack.policy.PolicyLoader
-import it.infraconsulting.activitytrack.ui.start.CallPrefill
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -34,9 +15,15 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -46,23 +33,33 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.net.toUri
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import it.infraconsulting.activitytrack.data.repo.ValidationException
+import it.infraconsulting.activitytrack.domain.policy.Feature
 import it.infraconsulting.activitytrack.notify.EntryLinks
-import kotlinx.coroutines.flow.map
+import it.infraconsulting.activitytrack.policy.PolicyLoader
 import it.infraconsulting.activitytrack.ui.ActivityTrackTheme
 import it.infraconsulting.activitytrack.ui.LocalBottomBar
-import it.infraconsulting.activitytrack.domain.policy.Feature
-import it.infraconsulting.activitytrack.ui.common.LocalPolicy
 import it.infraconsulting.activitytrack.ui.ScopedEntry
 import it.infraconsulting.activitytrack.ui.Screen
 import it.infraconsulting.activitytrack.ui.TABS
 import it.infraconsulting.activitytrack.ui.agenda.AgendaScreen
+import it.infraconsulting.activitytrack.ui.common.LocalPolicy
+import it.infraconsulting.activitytrack.ui.common.Undo
+import it.infraconsulting.activitytrack.ui.common.pulledBackNotices
 import it.infraconsulting.activitytrack.ui.entry.EntryScreen
 import it.infraconsulting.activitytrack.ui.entry.QuickExpenseScreen
 import it.infraconsulting.activitytrack.ui.home.HomeScreen
@@ -86,8 +83,12 @@ import it.infraconsulting.activitytrack.ui.settings.GesturesScreen
 import it.infraconsulting.activitytrack.ui.settings.SettingsScreen
 import it.infraconsulting.activitytrack.ui.settings.SettingsSection
 import it.infraconsulting.activitytrack.ui.setup.SetupScreen
+import it.infraconsulting.activitytrack.ui.start.CallPrefill
 import it.infraconsulting.activitytrack.ui.start.StartScreen
 import it.infraconsulting.activitytrack.ui.todo.TodosScreen
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 	/* entry to open, from a notification (consumed by the navigator) */
@@ -243,7 +244,14 @@ private fun UndoHost(modifier: Modifier) {
 				duration = SnackbarDuration.Long,
 			)
 			if (result == SnackbarResult.ActionPerformed)
-				scope.launch { e.undo() }
+				scope.launch {
+					try {
+						e.undo()
+					} catch (x: ValidationException) {
+						/* the activity changed since (started, a sync): nothing to put back */
+						host.showSnackbar(resources.getString(R.string.undo_failed))
+					}
+				}
 		}
 	}
 	SnackbarHost(host, modifier.padding(bottom = 8.dp))

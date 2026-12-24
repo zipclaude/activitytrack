@@ -2,35 +2,31 @@
 /* SPDX-FileCopyrightText: 2026 Flavio Visentin <flavio-activitytrack@infraconsulting.it> */
 package it.infraconsulting.activitytrack.ui.todo
 
-import it.infraconsulting.activitytrack.ui.common.companiesShown
-import it.infraconsulting.activitytrack.ui.common.LocalPolicy
-import it.infraconsulting.activitytrack.domain.policy.Field as PField
-import it.infraconsulting.activitytrack.ui.common.enabled
-import it.infraconsulting.activitytrack.ui.common.fieldShown
-import it.infraconsulting.activitytrack.ui.common.fieldImportance
-import it.infraconsulting.activitytrack.ui.common.fieldLabel
-import it.infraconsulting.activitytrack.ui.common.PolicyField
-import it.infraconsulting.activitytrack.domain.policy.Feature
-import it.infraconsulting.activitytrack.domain.policy.Field
-import it.infraconsulting.activitytrack.ui.common.DateTimeField
-import it.infraconsulting.activitytrack.ui.common.RangeField
-import it.infraconsulting.activitytrack.ui.common.companyColor
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Surface
@@ -47,44 +43,34 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import it.infraconsulting.activitytrack.ui.common.TimeGridSheet
 import it.infraconsulting.activitytrack.R
-import it.infraconsulting.activitytrack.domain.todo.withinHours
-import it.infraconsulting.activitytrack.domain.todo.todoMoment
-import it.infraconsulting.activitytrack.ui.common.Importance
-import it.infraconsulting.activitytrack.ui.common.rgb
-import it.infraconsulting.activitytrack.ui.common.Banded
-import it.infraconsulting.activitytrack.data.db.CompanyEntity
 import it.infraconsulting.activitytrack.data.db.ClientEntity
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.draw.clip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.background
-import it.infraconsulting.activitytrack.ui.common.WithAddButton
-import it.infraconsulting.activitytrack.ui.common.QuickCompanyDialog
-import it.infraconsulting.activitytrack.ui.common.QuickClientDialog
-import it.infraconsulting.activitytrack.data.repo.isAbsence
-import it.infraconsulting.activitytrack.ui.common.ColorPalette
-import it.infraconsulting.activitytrack.ui.common.NO_COLOR
+import it.infraconsulting.activitytrack.data.db.CompanyEntity
+import it.infraconsulting.activitytrack.data.db.SegmentEntity
+import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
+import it.infraconsulting.activitytrack.data.repo.EntryRepository
 import it.infraconsulting.activitytrack.data.repo.MasterDataRepository
 import it.infraconsulting.activitytrack.data.repo.ValidationException
+import it.infraconsulting.activitytrack.data.repo.isAbsence
 import it.infraconsulting.activitytrack.data.repo.plan
 import it.infraconsulting.activitytrack.data.settings.SettingsRepository
+import it.infraconsulting.activitytrack.domain.activity.ActivityDisplay
+import it.infraconsulting.activitytrack.domain.activity.ActivityStatus
+import it.infraconsulting.activitytrack.domain.activity.DisplayState
+import it.infraconsulting.activitytrack.domain.activity.Priority
+import it.infraconsulting.activitytrack.domain.policy.Feature
+import it.infraconsulting.activitytrack.domain.policy.Field
+import it.infraconsulting.activitytrack.domain.policy.Field as PField
 import it.infraconsulting.activitytrack.domain.settings.GestureSettings
 import it.infraconsulting.activitytrack.domain.settings.Gestures
 import it.infraconsulting.activitytrack.domain.settings.TodoAction
@@ -93,55 +79,78 @@ import it.infraconsulting.activitytrack.domain.todo.TodoPlan
 import it.infraconsulting.activitytrack.domain.todo.alignedDue
 import it.infraconsulting.activitytrack.domain.todo.dueOverdue
 import it.infraconsulting.activitytrack.domain.todo.startsAfterDue
+import it.infraconsulting.activitytrack.domain.todo.withinHours
 import it.infraconsulting.activitytrack.ui.ActionViewModel
 import it.infraconsulting.activitytrack.ui.LocalCompact
 import it.infraconsulting.activitytrack.ui.appViewModel
 import it.infraconsulting.activitytrack.ui.common.AddButton
 import it.infraconsulting.activitytrack.ui.common.BLUE
+import it.infraconsulting.activitytrack.ui.common.Banded
 import it.infraconsulting.activitytrack.ui.common.ChoiceField
+import it.infraconsulting.activitytrack.ui.common.ColorPalette
 import it.infraconsulting.activitytrack.ui.common.DateField
+import it.infraconsulting.activitytrack.ui.common.DateTimeField
 import it.infraconsulting.activitytrack.ui.common.EditDialog
 import it.infraconsulting.activitytrack.ui.common.EmptyText
 import it.infraconsulting.activitytrack.ui.common.GREEN
-import it.infraconsulting.activitytrack.ui.common.RED
+import it.infraconsulting.activitytrack.ui.common.Importance
+import it.infraconsulting.activitytrack.ui.common.LocalPolicy
+import it.infraconsulting.activitytrack.ui.common.NO_COLOR
 import it.infraconsulting.activitytrack.ui.common.ORANGE
+import it.infraconsulting.activitytrack.ui.common.PolicyField
+import it.infraconsulting.activitytrack.ui.common.QuickClientDialog
+import it.infraconsulting.activitytrack.ui.common.QuickCompanyDialog
+import it.infraconsulting.activitytrack.ui.common.RED
+import it.infraconsulting.activitytrack.ui.common.RangeField
 import it.infraconsulting.activitytrack.ui.common.ScreenScaffold
 import it.infraconsulting.activitytrack.ui.common.SearchableChoiceField
+import it.infraconsulting.activitytrack.ui.common.SettingLock
 import it.infraconsulting.activitytrack.ui.common.SwipeAction
 import it.infraconsulting.activitytrack.ui.common.SwipeCard
 import it.infraconsulting.activitytrack.ui.common.SwitchRow
-import it.infraconsulting.activitytrack.ui.common.SettingLock
-import it.infraconsulting.activitytrack.ui.common.prefix
-import it.infraconsulting.activitytrack.ui.common.settingLock
 import it.infraconsulting.activitytrack.ui.common.TextInput
 import it.infraconsulting.activitytrack.ui.common.TimeField
+import it.infraconsulting.activitytrack.ui.common.TimeGridSheet
 import it.infraconsulting.activitytrack.ui.common.Undo
-import it.infraconsulting.activitytrack.ui.common.lastPick
-import it.infraconsulting.activitytrack.ui.common.lastPickViewModel
 import it.infraconsulting.activitytrack.ui.common.UndoEvent
-import it.infraconsulting.activitytrack.ui.common.formatMin
-import it.infraconsulting.activitytrack.ui.common.parseDate
-import it.infraconsulting.activitytrack.ui.common.parseHhMm
-import it.infraconsulting.activitytrack.data.db.SegmentEntity
-import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
-import it.infraconsulting.activitytrack.domain.activity.ActivityStatus
-import it.infraconsulting.activitytrack.data.repo.EntryRepository
-import it.infraconsulting.activitytrack.domain.activity.ActivityDisplay
-import it.infraconsulting.activitytrack.domain.activity.DisplayState
-import it.infraconsulting.activitytrack.domain.activity.Priority
+import it.infraconsulting.activitytrack.ui.common.WithAddButton
+import it.infraconsulting.activitytrack.ui.common.companiesShown
+import it.infraconsulting.activitytrack.ui.common.companyColor
 import it.infraconsulting.activitytrack.ui.common.displayName
 import it.infraconsulting.activitytrack.ui.common.displayStyle
+import it.infraconsulting.activitytrack.ui.common.enabled
+import it.infraconsulting.activitytrack.ui.common.fieldImportance
+import it.infraconsulting.activitytrack.ui.common.fieldLabel
+import it.infraconsulting.activitytrack.ui.common.fieldShown
+import it.infraconsulting.activitytrack.ui.common.formatMin
+import it.infraconsulting.activitytrack.ui.common.lastPick
+import it.infraconsulting.activitytrack.ui.common.lastPickViewModel
+import it.infraconsulting.activitytrack.ui.common.parseDate
+import it.infraconsulting.activitytrack.ui.common.parseHhMm
+import it.infraconsulting.activitytrack.ui.common.prefix
 import it.infraconsulting.activitytrack.ui.common.priorityName
+import it.infraconsulting.activitytrack.ui.common.rgb
+import it.infraconsulting.activitytrack.ui.common.settingLock
 import it.infraconsulting.activitytrack.ui.common.snapshot
+import it.infraconsulting.activitytrack.ui.home.companyFilter
+import it.infraconsulting.activitytrack.ui.home.planMoment
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+
+/* The TODO activities with the planned segments of each, by id. */
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+internal fun todosPlanned(entries: EntryRepository): Flow<Pair<List<TimeEntryEntity>, Map<Long, List<SegmentEntity>>>> = entries.todos.flatMapLatest { list ->
+	if (list.isEmpty()) flowOf(list to emptyMap())
+	else combine(list.map { t -> entries.segments(t.id).map { segs -> t.id to segs.filter { it.planned } } }) { list to it.toMap() }
+}
 
 /* To-dos (M4, planned M9, cards and swipes M10): list, add/edit, plan, start, done, ignore. */
 class TodosViewModel(
@@ -154,11 +163,7 @@ class TodosViewModel(
 	val deleted = entries.deleted.state(emptyList())
 
 	/* the planned segments of each TODO activity (they make it PLANNED or LATE, 2.2) */
-	@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-	val planned: StateFlow<Map<Long, List<SegmentEntity>>> = entries.todos.flatMapLatest { list ->
-		if (list.isEmpty()) flowOf(emptyMap())
-		else combine(list.map { t -> entries.segments(t.id).map { segs -> t.id to segs.filter { it.planned } } }) { it.toMap() }
-	}.state(emptyMap())
+	val planned: StateFlow<Map<Long, List<SegmentEntity>>> = todosPlanned(entries).map { it.second }.state(emptyMap())
 	val clients = master.clients.state(emptyList())
 	val companies = master.companies.state(emptyList())
 	val settings = settingsRepo.settings.state(null)
@@ -210,10 +215,6 @@ internal fun TimeEntryEntity.title(): String = activity.orEmpty()
  * Still open past its planned duration or first hour (M9), or past its due
  * date and time (owner, 2026-10-18): "overdue" on Home and in the lists.
  */
-/* planned start, else due time: what "the next 24 hours" looks at */
-internal fun moment(t: TimeEntryEntity, zone: ZoneId): Instant? =
-	todoMoment(t.plan(), t.dueEpochDay?.let(LocalDate::ofEpochDay), t.dueTimeMin, zone)
-
 /*
  * The state shown for an activity (ACTIVITY-MODEL.md 2.2); [planned] its planned segments when known.
  * Used for TODO activities (lists, agenda, widget): no missingRequired, which only a closed activity's state reads (issue #178).
@@ -617,7 +618,7 @@ fun TodosScreen(onBack: (() -> Unit)?, editId: Long? = null, onOpen: ((Long) -> 
 	var opened by rememberSaveable { mutableStateOf(false) }
 	val companies by vm.companies.collectAsState()
 	val settings by vm.settings.collectAsState()
-	val filter = settings?.todoCompanyFilter
+	val filter = companyFilter(settings?.todoCompanyFilter, companies)
 	val window = settings?.todoWindowHours ?: 0
 	/* the advanced filters (owner, 2026-10-19), kept while the screen is open */
 	var more by rememberSaveable(stateSaver = TodoFilters.Saver) { mutableStateOf(TodoFilters()) }
@@ -628,7 +629,7 @@ fun TodosScreen(onBack: (() -> Unit)?, editId: Long? = null, onOpen: ((Long) -> 
 	val list = if (showBin) deleted.filter { filter == null || it.companyId == filter }
 	else open.filter { t ->
 		(filter == null || t.companyId == filter) &&
-			(window == 0 || withinHours(moment(t, zone), now, window.toLong())) &&
+			(window == 0 || withinHours(planMoment(t, planned[t.id].orEmpty(), zone), now, window.toLong())) &&
 			more.accepts(t, now, planned[t.id].orEmpty())
 	}.sortedByDescending { it.priority }
 	val band = bands(list, companies, clients)

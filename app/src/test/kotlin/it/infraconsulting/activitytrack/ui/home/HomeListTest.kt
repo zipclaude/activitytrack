@@ -2,6 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 Flavio Visentin <flavio-activitytrack@infraconsulting.it> */
 package it.infraconsulting.activitytrack.ui.home
 
+import it.infraconsulting.activitytrack.data.db.CompanyEntity
 import it.infraconsulting.activitytrack.data.db.SegmentEntity
 import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
 import it.infraconsulting.activitytrack.domain.activity.AbsenceKind
@@ -245,5 +246,47 @@ class HomeListTest {
 		val s = plannedSplit(listOf(undated, dated), null, 24, now, zone)
 		assertEquals(listOf(1L), s.dated.map { it.id })
 		assertEquals(listOf(2L), s.noDate.map { it.id })
+	}
+
+	/* finding B30: a to-do planned with segments only was in no window and never in the widget */
+	@Test
+	fun plannedSegmentsAloneDateATodo() {
+		val t = row(1, ActivityStatus.TODO)
+		val planned = mapOf(1L to listOf(seg(1, SegmentKind.WORK, at(day, 16), at(day, 17)).copy(planned = true)))
+		assertEquals(listOf(1L), plannedSplit(listOf(t), null, 24, now, zone, planned).dated.map { it.id })
+		assertEquals(emptyList(), plannedSplit(listOf(t), null, 24, now, zone, planned).noDate)
+		assertEquals(emptyList(), plannedSplit(listOf(t), null, 2, now, zone, planned).dated)
+	}
+
+	/* finding B26: the filter left on a company deleted since then hid everything */
+	@Test
+	fun aCompanyThatIsGoneFiltersNothing() {
+		val companies = listOf(CompanyEntity(id = 1, name = "Acme"))
+		assertEquals(1L, companyFilter(1, companies))
+		assertNull(companyFilter(2, companies))
+		assertNull(companyFilter(null, companies))
+	}
+
+	private fun running(id: Long, mode: SegmentKind?, company: Long) =
+		EntryCard(row(id, ActivityStatus.RUNNING, mode = mode).copy(companyId = company), null, null, emptyList())
+
+	/* finding B26: the panel said "nothing running" while an activity of another company ran */
+	@Test
+	fun theFilterNeverHidesAllThatRuns() {
+		val all = listOf(running(1, SegmentKind.WORK, 1), running(2, null, 2))
+		assertEquals(listOf(2L), runningShown(all, 2).map { it.entry.id })
+		assertEquals(listOf(1L, 2L), runningShown(all, 3).map { it.entry.id })
+		assertEquals(listOf(1L, 2L), runningShown(all, null).map { it.entry.id })
+	}
+
+	/* finding B25: with a suspended activity in the big card, Viaggio left the one at work running */
+	@Test
+	fun travelAsksAboutAnyActivityAtWork() {
+		val suspended = running(1, null, 1)
+		val first = running(2, SegmentKind.WORK, 1)
+		val second = running(3, SegmentKind.WORK, 1)
+		assertEquals(2L, workingOne(suspended, listOf(suspended, first, second))?.id)
+		assertEquals(3L, workingOne(second, listOf(suspended, first, second))?.id)
+		assertNull(workingOne(suspended, listOf(suspended, running(4, SegmentKind.TRAVEL, 1))))
 	}
 }

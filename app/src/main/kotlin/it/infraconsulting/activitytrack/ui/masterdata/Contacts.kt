@@ -50,7 +50,7 @@ import java.util.Date
 class ContactsViewModel(private val calls: CallRepository) : ActionViewModel() {
 	val contacts = calls.contacts.state(emptyList())
 
-	fun save(c: ContactEntity, numbers: List<String>, done: () -> Unit) = run(done) { calls.saveContact(c, numbers) }
+	fun save(c: ContactEntity, numbers: List<String>, done: () -> Unit) = runOnce(done) { calls.saveContact(c, numbers) }
 	fun delete(c: ContactEntity, done: () -> Unit) = run(done) { calls.deleteContact(c) }
 	fun callsOf(clientId: Long) = calls.callsOf(clientId)
 }

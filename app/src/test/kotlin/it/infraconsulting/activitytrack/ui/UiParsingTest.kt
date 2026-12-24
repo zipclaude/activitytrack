@@ -46,6 +46,14 @@ class UiParsingTest {
 		assertNull(Screen.parse("unknown"))
 	}
 
+	/* finding B20: Tags was left out, and the back stack lost it */
+	@Test
+	fun everyPlainScreenIsRestored() {
+		val plain = Screen::class.java.declaredClasses.mapNotNull { k -> k.declaredFields.firstOrNull { it.name == "INSTANCE" }?.get(null) as? Screen }
+		assertEquals(true, Screen.Tags in plain)
+		plain.forEach { assertEquals(it, Screen.parse(it.key())) }
+	}
+
 	@Test
 	fun searchFolding() {
 		assertEquals("negoce sa", fold(" Négoce SA "))
