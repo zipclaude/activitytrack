@@ -35,7 +35,6 @@ import it.infraconsulting.activitytrack.domain.activity.DisplayState
 import it.infraconsulting.activitytrack.domain.model.QuickAction
 import it.infraconsulting.activitytrack.domain.model.SegmentKind
 import it.infraconsulting.activitytrack.domain.policy.Field
-import it.infraconsulting.activitytrack.domain.time.atMinute
 import it.infraconsulting.activitytrack.ui.common.ButtonsDialog
 import it.infraconsulting.activitytrack.ui.common.CommandStyle
 import it.infraconsulting.activitytrack.ui.common.DialogAction
@@ -53,6 +52,8 @@ import it.infraconsulting.activitytrack.ui.common.displayStyle
 import it.infraconsulting.activitytrack.ui.common.fieldImportance
 import it.infraconsulting.activitytrack.ui.common.fieldLabel
 import it.infraconsulting.activitytrack.ui.common.formatMin
+import it.infraconsulting.activitytrack.ui.common.editedRange
+import it.infraconsulting.activitytrack.ui.common.editedStart
 import it.infraconsulting.activitytrack.ui.common.localRange
 import it.infraconsulting.activitytrack.ui.common.parseDate
 import it.infraconsulting.activitytrack.ui.common.parseDecimal
@@ -110,7 +111,8 @@ internal fun kindLabel(k: SegmentKind) = stringResource(
  */
 @Composable
 internal fun SegmentDialog(s: SegmentEntity, zone: ZoneId, vm: EntryViewModel, onClose: () -> Unit) {
-	if (s.endUtcMs == null) {
+	val endMs = s.endUtcMs
+	if (endMs == null) {
 		RunningSegmentDialog(s, zone, vm, onClose)
 		return
 	}
@@ -118,7 +120,7 @@ internal fun SegmentDialog(s: SegmentEntity, zone: ZoneId, vm: EntryViewModel, o
 	val startAt = Instant.ofEpochMilli(s.startUtcMs).atZone(zone)
 	var date by remember { mutableStateOf(startAt.toLocalDate().toString()) }
 	var start by remember { mutableStateOf(clockOf(s.startUtcMs, zone)) }
-	var end by remember { mutableStateOf(s.endUtcMs?.let { clockOf(it, zone) }.orEmpty()) }
+	var end by remember { mutableStateOf(clockOf(endMs, zone)) }
 	var km by remember { mutableStateOf(s.kmDeclared?.toString().orEmpty()) }
 	var note by remember { mutableStateOf(s.note.orEmpty()) }
 	var deleting by remember { mutableStateOf(false) }
@@ -135,7 +137,7 @@ internal fun SegmentDialog(s: SegmentEntity, zone: ZoneId, vm: EntryViewModel, o
 			if (d == null || a == null || b == null)
 				vm.updateSegment(s.id, 1, 0, null, done = onClose)
 			else {
-				val (from, to) = localRange(d, a, b, zone)
+				val (from, to) = editedRange(s.startUtcMs, endMs, d, a, b, zone)
 				vm.updateSegment(
 					s.id, from, to, if (s.kind == SegmentKind.TRAVEL) parseDecimal(km) else null,
 					if (s.kind == SegmentKind.PAUSE) note else null, onClose,
@@ -176,7 +178,7 @@ internal fun RunningSegmentDialog(s: SegmentEntity, zone: ZoneId, vm: EntryViewM
 			val d = parseDate(date)
 			val a = parseHhMm(start)?.takeIf { it < 1440 }
 			/* a missing value is reported by the repository as an invalid segment */
-			val from = if (d == null || a == null) Long.MAX_VALUE - 1 else d.atMinute(a, zone).toEpochMilli()
+			val from = if (d == null || a == null) Long.MAX_VALUE - 1 else editedStart(s.startUtcMs, d, a, zone)
 			vm.moveRunningStart(s.id, from) {
 				if (s.kind == SegmentKind.PAUSE) vm.setSegmentNote(s.id, note, onClose) else onClose()
 			}

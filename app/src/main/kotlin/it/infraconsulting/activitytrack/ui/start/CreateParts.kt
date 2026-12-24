@@ -122,8 +122,33 @@ data class SegDraft(val kind: SegmentKind, val startMin: Int, val endMin: Int) {
 	val lengthMin: Int get() = endMin - startMin
 }
 
-/* wall-clock minute [min] from the midnight of this day, days beyond the first included (DST-safe) */
-fun LocalDate.atOffsetMinute(min: Int, zone: ZoneId): Long = plusDays((min / 1440).toLong()).atMinute(min % 1440, zone).toEpochMilli()
+/* wall-clock minute [min] from the midnight of this day, days before and beyond it included (DST-safe) */
+fun LocalDate.atOffsetMinute(min: Int, zone: ZoneId): Long =
+	plusDays(Math.floorDiv(min, 1440).toLong()).atMinute(Math.floorMod(min, 1440), zone).toEpochMilli()
+
+/* "9:00", with the days from the form's one when it is another ("23:30 -1", "1:30 +1"); an [end] at midnight is 24:00 */
+internal fun offsetClock(min: Int, end: Boolean = false): String {
+	val midnight = end && Math.floorMod(min, 1440) == 0
+	val days = Math.floorDiv(min, 1440) - if (midnight) 1 else 0
+	return formatMin(if (midnight) 1440 else Math.floorMod(min, 1440)) + if (days == 0) "" else " %+d".format(days)
+}
+
+/*
+ * The segment typed as [a]..[b] (minutes of a day, [b] up to 24:00) over
+ * [initial], null for equal times: an end before the start is on the next
+ * day. The segment stays on its own day, which the times do not show, and an
+ * end left alone keeps its day.
+ */
+internal fun draftOf(kind: SegmentKind, initial: SegDraft?, a: Int, b: Int): SegDraft? {
+	val day = Math.floorDiv(initial?.startMin ?: 0, 1440) * 1440
+	val sameStart = initial != null && day + a == initial.startMin
+	val sameEnd = initial != null && b % 1440 == Math.floorMod(initial.endMin, 1440)
+	if (initial != null && sameEnd && (sameStart || initial.endMin > day + a))
+		return initial.copy(kind = kind, startMin = day + a)
+	if (a == b)
+		return null
+	return SegDraft(kind, day + a, day + if (b < a) b + 1440 else b)
+}
 
 /* the same, as a segment of a one-day plan or past activity */
 fun SegmentInput.minutesFrom(day: LocalDate, zone: ZoneId): Pair<Int, Int> {
@@ -192,7 +217,7 @@ fun SegmentsEditor(
 				Column(Modifier.weight(1f)) {
 					Text(kindName(s.kind), style = MaterialTheme.typography.labelMedium)
 					Text(
-						formatMin(s.startMin % 1440) + " – " + (if (s.endMin == 1440) "24:00" else formatMin(s.endMin % 1440) + if (s.endMin > 1440) " +1" else "") +
+						offsetClock(s.startMin) + " – " + offsetClock(s.endMin, end = true) +
 							"  (%d:%02d)".format(s.lengthMin / 60, s.lengthMin % 60),
 						style = MaterialTheme.typography.bodyMedium,
 					)
@@ -257,14 +282,15 @@ private fun SegmentAddButton(kinds: List<SegmentKind>, onPick: (SegmentKind) -> 
 	}
 }
 
-/* Start and end of one segment, both on the range grid; an end not after the start is on the next day. */
+/* Start and end of one segment, both on the range grid; an end before the start is on the next day. */
 @Composable
 private fun SegmentDialog(kind: SegmentKind, day: LocalDate, initial: SegDraft?, onDone: (SegDraft) -> Unit, onDismiss: () -> Unit) {
-	var start by remember { mutableStateOf(initial?.startMin?.let { formatMin(it % 1440) }.orEmpty()) }
-	var end by remember { mutableStateOf(initial?.endMin?.let { formatMin(if (it == 1440) 1440 else it % 1440) }.orEmpty()) }
+	var start by remember { mutableStateOf(initial?.startMin?.let { formatMin(Math.floorMod(it, 1440)) }.orEmpty()) }
+	var end by remember { mutableStateOf(initial?.endMin?.let { m -> formatMin(Math.floorMod(m, 1440).let { if (it == 0) 1440 else it }) }.orEmpty()) }
 	var grid by remember { mutableStateOf(false) }
 	val a = parseHhMm(start)?.takeIf { it < 1440 }
 	val b = parseHhMm(end)
+	val draft = if (a != null && b != null) draftOf(kind, initial, a, b) else null
 	AlertDialog(
 		onDismissRequest = onDismiss,
 		title = { Text(kindName(kind)) },
@@ -286,8 +312,8 @@ private fun SegmentDialog(kind: SegmentKind, day: LocalDate, initial: SegDraft?,
 		},
 		confirmButton = {
 			TextButton(
-				enabled = a != null && b != null,
-				onClick = { onDone(SegDraft(kind, a!!, if (b!! <= a) b + 1440 else b)) },
+				enabled = draft != null,
+				onClick = { draft?.let(onDone) },
 			) { Text(stringResource(R.string.action_ok)) }
 		},
 		dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
