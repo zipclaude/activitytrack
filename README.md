@@ -6,6 +6,26 @@ Time tracking for freelancers: companies, clients, roles, travel, pauses,
 expenses and attachments, with reminders designed for people who forget to
 press *stop*.
 
+Works offline on the phone alone. With a server of your own,
+[ActivityTrack Web](https://gitlab.com/activitytrack/activitytrack-web), the same data are on other phones, in the browser
+and on the PC ([desktop](https://gitlab.com/activitytrack/activitytrack-desktop),
+[command line](https://gitlab.com/activitytrack/activitytrack-cli),
+[terminal](https://gitlab.com/activitytrack/activitytrack-tui)). Plugins send the activities to management systems.
+Italian, English, German, Spanish.
+
+Status: release candidate of 1.0. What changed: [CHANGELOG.md](CHANGELOG.md).
+
+## Install
+
+Android 13 or newer: download the signed APK from the
+[releases](https://gitlab.com/activitytrack/activitytrack/-/releases) and open it on the phone. Updates: the app offers
+them by itself, from the update manifest or from the paired server.
+
+The manuals (Italian and English, PDF) are in the
+[documentation releases](https://gitlab.com/activitytrack/activitytrack-doc/-/releases).
+
+## For developers
+
 Documentation: [SPEC.md](SPEC.md) (functional rules),
 [docs/INSTRUCTIONS.md](docs/INSTRUCTIONS.md) (requirements and decisions),
 [docs/DESIGN.md](docs/DESIGN.md) (technical design).
