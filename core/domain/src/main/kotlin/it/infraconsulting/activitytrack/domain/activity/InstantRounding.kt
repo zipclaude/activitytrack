@@ -111,8 +111,10 @@ object FutureClose {
 	 */
 	fun pulledBack(segmentStart: Instant, end: Instant, newStart: Instant, now: Instant): Effect? = when {
 		!end.isAfter(now) || !end.isAfter(newStart) -> null
-		/* at its start, or before it when it has not begun: cut there it would be nothing (R4) */
-		newStart == segmentStart || (newStart.isBefore(segmentStart) && segmentStart.isAfter(now)) -> Effect.Removed
+		/* not begun, and the new start comes at or before it: cut there it would be nothing (R4) */
+		!segmentStart.isBefore(now) && !newStart.isAfter(segmentStart) -> Effect.Removed
+		/* begun: it is work done, never deleted (issue #199); a rounded start may meet it at its start, it ends now */
+		newStart == segmentStart -> Effect.EndAt(now)
 		/* a real overlap: the end moves back to the new start */
 		!segmentStart.isAfter(newStart) -> Effect.EndAt(newStart)
 		/* a segment that began (in the past) after the new start keeps its end */

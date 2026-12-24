@@ -148,7 +148,7 @@ the border while required and empty / once filled).
 | Key | Field |
 |---|---|
 | `company` | company; hidden = use without companies (clients and to-dos of no company) |
-| `client` | client; essential, may be hidden only while the company stays (which then becomes required) |
+| `client` | client; essential, may be hidden only while the company stays (which then becomes required); hidden or disabled, work starts without a client |
 | `role` | role |
 | `quickPick` | quick pick |
 | `description` | description; essential |

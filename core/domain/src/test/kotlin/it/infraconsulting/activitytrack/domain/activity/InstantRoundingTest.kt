@@ -142,9 +142,16 @@ class InstantRoundingTest {
 		val retEnd = t("2026-11-11T10:05:00Z")
 		assertEquals(FutureClose.Effect.Removed, FutureClose.pulledBack(ret, retEnd, now, now))
 		assertEquals(FutureClose.Effect.Removed, FutureClose.pulledBack(ret, retEnd, ret, now))
-		/* at the start of a segment begun in the past: cut there it would be nothing */
-		assertEquals(FutureClose.Effect.Removed, FutureClose.pulledBack(segStartPast, retEnd, segStartPast, now))
 	}
 
 	private val segStartPast = t("2026-11-11T08:30:00Z")
+
+	/* issue #199: a segment already begun is work done, it is shortened to now and never deleted */
+	@Test
+	fun aBegunSegmentIsNeverRemoved() {
+		val now = t("2026-11-11T09:00:00Z")
+		val end = t("2026-11-11T10:05:00Z")
+		assertEquals(FutureClose.Effect.EndAt(now), FutureClose.pulledBack(segStartPast, end, segStartPast, now))
+		assertEquals(FutureClose.Effect.EndAt(now), FutureClose.pulledBack(segStartPast, end, now, now))
+	}
 }

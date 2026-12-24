@@ -82,11 +82,12 @@ object DailyReport {
 				)
 			val parts = all.filter { it.kind != SegmentKind.ABSENCE }
 			for ((day, dayParts) in parts.groupBy { it.day }.toSortedMap()) {
-				val work = sum(dayParts.filter { it.kind == SegmentKind.WORK }.map { it.interval })
-				val travel = sum(dayParts.filter { it.kind == SegmentKind.TRAVEL }.map { it.interval })
+				/* unions: segments that overlap (an activity merged by a sync, to review) count once, the pause never goes below zero */
+				val work = sum(union(dayParts.filter { it.kind == SegmentKind.WORK }.map { it.interval }))
+				val travel = sum(union(dayParts.filter { it.kind == SegmentKind.TRAVEL }.map { it.interval }))
 				val first = dayParts.minOf { it.interval.start }
 				val last = dayParts.maxOf { it.interval.end }
-				val pause = Duration.between(first, last) - work - travel
+				val pause = Duration.between(first, last) - sum(union(dayParts.filter { it.kind != SegmentKind.PAUSE }.map { it.interval }))
 
 				lines += EntryDayLine(
 					entryId = t.entryId,

@@ -152,4 +152,25 @@ class TodoPlanTest {
 		assertEquals(LocalDate.of(2026, 10, 27), nextWorkingDay(friday, weekdays) { it == LocalDate.of(2026, 10, 26) })
 		assertEquals(friday.plusDays(1), nextWorkingDay(friday, emptySet()) { false })
 	}
+
+	/* issue #199: a whole-day plan already over moves on from today, not from its own past day */
+	@Test
+	fun aPastWholeDayPlanIsPostponedFromToday() {
+		val now = at(day, 9, 0)
+		assertEquals(TodoPlan(day.plusDays(1)), TodoPlan(day.minusDays(4)).postponed(30, now, zone))
+		assertEquals(TodoPlan(day.plusDays(1)), TodoPlan(day).postponed(30, now, zone))
+		assertEquals(TodoPlan(day.plusDays(4)), TodoPlan(day.plusDays(3)).postponed(30, now, zone))
+	}
+
+	/* issue #199: planned segments follow their plan on the wall clock */
+	@Test
+	fun plannedSegmentsFollowThePlan() {
+		val h = 3_600_000L
+		val first = at(day, 9, 0).toEpochMilli()
+		assertEquals(h / 2, plannedShiftMs(TodoPlan(day, 540), TodoPlan(day, 570), first, zone))
+		/* 2026-10-25 the clocks go back: 09:00 stays 09:00, 25 hours later */
+		val sat = LocalDate.of(2026, 10, 24)
+		assertEquals(25 * h, plannedShiftMs(TodoPlan(sat), TodoPlan(sat.plusDays(1)), at(sat, 9, 0).toEpochMilli(), zone))
+		assertEquals(24 * h, plannedShiftMs(TodoPlan(day), TodoPlan(day.plusDays(1), 600), first, zone))
+	}
 }

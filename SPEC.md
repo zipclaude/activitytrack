@@ -112,12 +112,14 @@ integrations carry only the locality text.
 If an entry ends no later than **06:00** (inclusive, configurable) of the day after its
 start day, all its time is attributed to the start day. Otherwise every segment
 is split at local midnight and each part goes to its own day. Elapsed time is
-real (DST transitions are handled).
+real (DST transitions are handled). Absences are always split at midnight: the
+carry-over is about work that runs into the night.
 
 ### 4.2 Per entry and day
 
-- `work = Σ WORK`, `travel = Σ TRAVEL`
-- `pause = (last end − first start) − work − travel` — includes explicit pauses
+- `work = Σ WORK`, `travel = Σ TRAVEL` (segments that overlap, in an activity merged by a
+  synchronisation and still to review, count once)
+- `pause = (last end − first start) − the time covered by work or travel` — includes explicit pauses
   and suspension gaps; single pauses remain available in the detail view.
 - Start and end times are exported exact.
 
@@ -150,7 +152,7 @@ With q = 15: 7 → 15, 19:59 → 15, 20 → 30.
 | Stationary ≤ 100 m for 15 min during TRAVEL | "Arrived?"; near a client site proposes WORK, near HOME proposes closing |
 | No entry 15 min after working-day start | actions: *Absence (full day) / Late entry at… / Start entry* |
 | Entries TO_COMPLETE | reminder until completed |
-| Planned to-do | 15 min (configurable, advanced) before the planned start: *Start / Postpone 30 min (configurable; from the planned start, or from now once it has passed) / Re-plan*; also outside working hours and on days off; once per planned start, dropped when the block is over, the to-do is done or an entry runs from it |
+| Planned to-do | 15 min (configurable, advanced) before the planned start: *Start / Postpone 30 min (configurable; from the planned start, or from now once it has passed) / Re-plan*; also outside working hours and on days off; once per planned start, dropped when the block is over, the to-do is done or an entry runs from it; the planned segments move with the plan; a whole-day plan already over is postponed from today |
 
 Working hours: several intervals per weekday. Public holidays (Italian national,
 Easter Monday computed) and manual days off suppress the day-start prompt.

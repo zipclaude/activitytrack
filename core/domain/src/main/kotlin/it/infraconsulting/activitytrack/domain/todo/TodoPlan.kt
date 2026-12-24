@@ -61,8 +61,13 @@ data class TodoPlan(val day: LocalDate, val startMin: Int? = null, val durationM
 	 * "Postpone" on the reminder (owner, 2026-10-18): [minutes] after the
 	 * planned start, or after [now] (next whole minute) once the start has
 	 * passed, so a late answer does not bring the reminder straight back.
+	 * A whole-day plan already over moves on from today.
 	 */
 	fun postponed(minutes: Int, now: Instant, zone: ZoneId): TodoPlan {
+		if (startMin == null && over(now, zone)) {
+			val today = now.atZone(zone).toLocalDate()
+			return copy(day = today, endDay = endDay?.plusDays(ChronoUnit.DAYS.between(day, today))).postponed(minutes)
+		}
 		if (startMin == null || !now.isAfter(start(zone)))
 			return postponed(minutes)
 		val local = now.atZone(zone).toLocalDateTime()
@@ -82,6 +87,20 @@ data class TodoPlan(val day: LocalDate, val startMin: Int? = null, val durationM
 				)
 			}
 	}
+}
+
+/*
+ * How far (in ms) the planned segments of a to-do move when its plan goes
+ * from [from] to [to], the first of them starting at [firstMs]: on the wall
+ * clock (09:00 stays 09:00 across a DST change), the same for all of them,
+ * so their lengths and order stay.
+ */
+fun plannedShiftMs(from: TodoPlan, to: TodoPlan, firstMs: Long, zone: ZoneId): Long {
+	/* a plan that gains or loses its time moves by days only */
+	val timed = from.startMin != null && to.startMin != null
+	fun wall(p: TodoPlan) = p.day.atStartOfDay().plusMinutes(if (timed) p.startMin!!.toLong() else 0L)
+	val first = Instant.ofEpochMilli(firstMs).atZone(zone).toLocalDateTime()
+	return (first + Duration.between(wall(from), wall(to))).atZone(zone).toInstant().toEpochMilli() - firstMs
 }
 
 /*

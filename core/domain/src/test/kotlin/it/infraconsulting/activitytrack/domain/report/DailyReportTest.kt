@@ -129,4 +129,25 @@ class DailyReportTest {
 		assertEquals(listOf(day), days.map { it.day })
 		assertEquals(min(360), days[0].lines[0].work)
 	}
+
+	/* issue #199: segments that overlap (an activity merged by a sync, to review) count once and never leave a pause below zero */
+	@Test
+	fun overlappingSegmentsNeverGiveANegativePause() {
+		val t = EntryTimeline(
+			1,
+			listOf(seg(WORK, d1, 9, 0, d1, 11, 0), seg(WORK, d1, 10, 0, d1, 12, 0), seg(TRAVEL, d1, 11, 30, d1, 12, 30), seg(WORK, d1, 13, 0, d1, 14, 0)),
+		)
+		val line = DailyReport.build(listOf(t), zone, now).single().lines.single()
+		assertEquals(min(240), line.work)
+		assertEquals(min(60), line.travel)
+		assertEquals(min(30), line.pause)
+	}
+
+	/* issue #199: a carry-over up to noon is about work at night; an absence belongs to the days it covers */
+	@Test
+	fun absencesAreNotCarriedOver() {
+		val absence = EntryTimeline(1, listOf(seg(SegmentKind.ABSENCE, d1, 9, 0, d1, 11, 0), seg(SegmentKind.ABSENCE, d2, 9, 0, d2, 11, 0)))
+		val days = DailyReport.build(listOf(absence), zone, now, policy = DayAttributionPolicy(java.time.LocalTime.NOON))
+		assertEquals(listOf(d1 to min(120), d2 to min(120)), days.map { it.day to it.absent })
+	}
 }

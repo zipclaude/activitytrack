@@ -60,7 +60,8 @@ one segment per day), `ignored_utc_ms` (becomes `deleted_utc_ms`), `done` (becom
   reports, exports or the plugin export; it is drawn dashed.
 - On **start** (`TODO → RUNNING`) the planned segments are deleted: the plan has served
   (decided by the assistant; the owner's "converted to real on start" read as "the real
-  segment replaces the plan").
+  segment replaces the plan"). They come back when the start is discarded ("undo the
+  mistaken start"), and they move with the plan when it is postponed or re-planned.
 - `ABSENCE` segments belong to `ABSENCE` activities only, never planned, never open.
 
 ### 1.3 Attachment description (issue #185, decided by the assistant)
@@ -259,10 +260,13 @@ When another activity starts, or this one is reopened or resumed, before that en
 moves back to the new start, with a notice (decided by the assistant, owner left it to us);
 the new segment starts at that instant: a start is never put ahead to follow an end in the
 future. A segment that lies wholly ahead and that the new start comes at or before (its start
-is after now, e.g. the declared return trip of 3.2), or that the new start meets exactly at
-its start, is deleted instead of becoming zero-length, with a notice of its own: "Il viaggio
+is after now, e.g. the declared return trip of 3.2) is deleted instead of becoming zero-length, with a notice of its own: "Il viaggio
 di ritorno previsto è stato rimosso." for a TRAVEL segment, "Un tratto previsto è stato
 rimosso." otherwise. A segment that began in the past after the new start keeps its end.
+A segment already begun is work done and is never deleted (owner, issue #199): when a rounded
+start meets it exactly at its start, it ends now, and a start of the same activity is stored
+at now instead; one typed there is refused. A `switch` is not a start: the ends ahead of the
+other activities stay as they are.
 
 ### 4.2 Saving rounded times
 

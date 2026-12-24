@@ -7,7 +7,7 @@ import it.infraconsulting.activitytrack.domain.geo.GeoPoint
 /* What the "Arrived?" prompt proposes for a travelling entry (SPEC §5). */
 sealed interface Arrival {
 	/* client site: that client (when the entry has none or the same one), switch to WORK */
-	data class AtClient(val companyId: Long, val clientId: Long) : Arrival
+	data class AtClient(val companyId: Long?, val clientId: Long) : Arrival
 
 	/* company site, or a client site of another client: switch to WORK, entry unchanged */
 	data object Work : Arrival

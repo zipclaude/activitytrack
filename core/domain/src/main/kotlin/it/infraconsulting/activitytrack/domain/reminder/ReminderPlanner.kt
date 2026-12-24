@@ -79,7 +79,8 @@ sealed interface Reminder {
  *   time of each pause reminder; a time inside the day's lunch break is
  *   postponed to its end (mute).
  * - DaySummary: at the end of the last working interval of the day, once
- *   per day; days without working hours have no summary.
+ *   per day; days without working hours have no summary. Hours up to 24:00
+ *   end on the next day: that summary is due until the next day's own.
  * - DayStart: first working interval start + delay, once per day, on
  *   working days that are not off (holiday or manual) and not handled yet;
  *   skipped once the day's working hours are over.
@@ -176,11 +177,17 @@ class ReminderPlanner(
 	/* Today's summary unless already shown, otherwise the next day with working hours (within a week). */
 	private fun summary(lastSummaryDay: LocalDate?, now: Instant): Reminder.DaySummary? {
 		val today = now.atZone(zone).toLocalDate()
+		fun endOf(day: LocalDate) = schedule.filter { it.dayOfWeek == day.dayOfWeek.value }.maxOfOrNull { it.endMin }
+		val yesterday = today.minusDays(1)
+		if (endOf(yesterday) == 1440 && (lastSummaryDay == null || lastSummaryDay.isBefore(yesterday)) &&
+			endOf(today)?.let { now.isBefore(today.atMinute(it, zone)) } != false
+		)
+			return Reminder.DaySummary(yesterday, yesterday.atMinute(1440, zone))
 		for (offset in 0L..7L) {
 			val day = today.plusDays(offset)
 			if (day == lastSummaryDay)
 				continue
-			val end = schedule.filter { it.dayOfWeek == day.dayOfWeek.value }.maxOfOrNull { it.endMin } ?: continue
+			val end = endOf(day) ?: continue
 			val at = day.atMinute(end, zone)
 			/* a past summary of an earlier day is never shown late */
 			if (day == today || at.isAfter(now))

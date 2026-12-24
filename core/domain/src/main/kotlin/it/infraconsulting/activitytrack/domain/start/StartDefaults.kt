@@ -18,7 +18,8 @@ sealed interface KnownSite {
 	) : KnownSite
 
 	data class Client(
-		val companyId: Long,
+		/* null: a client of no company (issue #48) */
+		val companyId: Long?,
 		val clientId: Long,
 		override val point: GeoPoint,
 		override val radiusM: Int,

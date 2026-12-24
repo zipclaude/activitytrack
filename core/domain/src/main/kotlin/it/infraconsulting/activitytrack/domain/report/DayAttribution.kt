@@ -16,7 +16,9 @@ import java.time.ZoneId
  * If the entry ends no later than [carryOverUntil] on the day after its start
  * day, all its time is attributed to the start day (e.g. night maintenance
  * 22:00-04:30). Otherwise every segment is split at local midnights and each
- * part is attributed to its own calendar day.
+ * part is attributed to its own calendar day. An absence is always split: the
+ * carry-over is about work that runs into the night, and the morning after a
+ * day of absence is another day of it.
  */
 data class DayAttributionPolicy(
 	val carryOverUntil: LocalTime = LocalTime.of(6, 0),
@@ -46,7 +48,7 @@ object DayAttribution {
 			val iv = seg.resolve(now)
 			if (iv.isEmpty())
 				continue
-			if (!last.isAfter(limit))
+			if (!last.isAfter(limit) && seg.kind != SegmentKind.ABSENCE)
 				parts += AttributedPart(startDay, seg.kind, iv)
 			else
 				splitAtMidnight(iv, zone).forEach { (d, p) -> parts += AttributedPart(d, seg.kind, p) }

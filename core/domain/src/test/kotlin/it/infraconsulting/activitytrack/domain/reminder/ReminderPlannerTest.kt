@@ -148,4 +148,21 @@ class ReminderPlannerTest {
 		assertTrue(p.planned(listOf(e), null, end.minusSeconds(60)).contains(Reminder.PlannedEnd(1, end)))
 		assertTrue(p.planned(listOf(e.copy(mode = null)), null, end).none { it is Reminder.PlannedEnd })
 	}
+
+	/* issue #199: hours up to 24:00 end on the next day: that summary is due then, for a day; no other late one */
+	@Test
+	fun summaryOfHoursEndingAtMidnight() {
+		val p = ReminderPlanner(
+			ReminderConfig(Duration.ofMinutes(30), 3, Duration.ofMinutes(15)), emptyList(),
+			listOf(DayWindow(3, 16 * 60, 24 * 60), DayWindow(4, 9 * 60, 17 * 60)), zone,
+		)
+		val thu = wed.plusDays(1)
+		val midnight = at(thu, 0, 0)
+		assertEquals(midnight, p.next(emptyList(), null, at(wed, 23, 0)))
+		assertEquals(listOf<Reminder>(Reminder.DaySummary(wed, midnight)), p.due(emptyList(), wed.minusDays(1), midnight.plusSeconds(1)))
+		/* shown: Thursday's own, armed for its end */
+		assertEquals(at(thu, 17, 0), p.next(emptyList(), wed, midnight.plusSeconds(1)))
+		/* a day the app was off: not shown late once the next working day ended */
+		assertEquals(thu, (p.due(emptyList(), null, at(thu, 17, 1)).single() as Reminder.DaySummary).day)
+	}
 }

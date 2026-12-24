@@ -6,6 +6,7 @@ import it.infraconsulting.activitytrack.domain.model.EntryTimeline
 import it.infraconsulting.activitytrack.domain.model.Interval
 import it.infraconsulting.activitytrack.domain.model.Segment
 import it.infraconsulting.activitytrack.domain.model.SegmentKind
+import it.infraconsulting.activitytrack.domain.report.DailyReport
 import it.infraconsulting.activitytrack.domain.report.DayAttribution
 import it.infraconsulting.activitytrack.domain.report.DayAttributionPolicy
 import it.infraconsulting.activitytrack.domain.rounding.ReportRounding
@@ -129,7 +130,8 @@ object PluginExport {
 		val byDay = if (wholeEntry) mapOf(parts.minOf { it.day } to parts) else parts.groupBy { it.day }.toSortedMap()
 		val out = ArrayList<ExportBlock>()
 		for ((day, dayParts) in byDay) {
-			val work = dayParts.filter { it.kind == SegmentKind.WORK }.map { it.interval }.sortedBy { it.start }
+			/* a union: with segments that overlap (to review) the last one to start is not always the last to end */
+			val work = DailyReport.union(dayParts.filter { it.kind == SegmentKind.WORK }.map { it.interval })
 			val travel = dayParts.filter { it.kind == SegmentKind.TRAVEL }
 			val blocks = ArrayList<MutableList<Interval>>()
 			for (iv in work) {
