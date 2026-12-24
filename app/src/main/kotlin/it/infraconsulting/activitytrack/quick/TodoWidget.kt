@@ -45,6 +45,7 @@ import androidx.glance.unit.ColorProvider
 import it.infraconsulting.activitytrack.ActivityTrackApp
 import it.infraconsulting.activitytrack.R
 import it.infraconsulting.activitytrack.data.db.ClientEntity
+import it.infraconsulting.activitytrack.data.db.SegmentEntity
 import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
 import it.infraconsulting.activitytrack.data.repo.OnRunning
 import it.infraconsulting.activitytrack.data.repo.StartRequest
@@ -60,6 +61,7 @@ import it.infraconsulting.activitytrack.ui.common.displayName
 import it.infraconsulting.activitytrack.ui.common.displayStyle
 import it.infraconsulting.activitytrack.ui.home.plannedSplit
 import it.infraconsulting.activitytrack.ui.todo.displayOf
+import it.infraconsulting.activitytrack.ui.todo.todosPlanned
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -96,14 +98,19 @@ private data class TodoRowState(
 	val directStart: Boolean,
 )
 
-private fun todoTime(t: TimeEntryEntity, zone: ZoneId): String {
+private fun todoTime(t: TimeEntryEntity, planned: List<SegmentEntity>, zone: ZoneId): String {
 	val today = LocalDate.now(zone)
 	val locale = Locale.getDefault()
 	t.plan()?.let { p ->
 		val day = if (p.day == today) "" else p.day.format(DateTimeFormatter.ofPattern("EEE d/MM ", locale))
 		return day + (p.startMin?.let { "%02d:%02d".format(it / 60, it % 60) } ?: "")
 	}
-	val due = t.dueEpochDay?.let(LocalDate::ofEpochDay) ?: return ""
+	val due = t.dueEpochDay?.let(LocalDate::ofEpochDay)
+	if (due == null) {
+		/* planned segments alone: the first one */
+		val first = planned.minOfOrNull { it.startUtcMs }?.let { Instant.ofEpochMilli(it).atZone(zone) } ?: return ""
+		return (if (first.toLocalDate() == today) "" else first.format(DateTimeFormatter.ofPattern("EEE d/MM ", locale))) + "%02d:%02d".format(first.hour, first.minute)
+	}
 	return (if (due == today) "" else due.format(DateTimeFormatter.ofPattern("EEE d/MM ", locale))) +
 		(t.dueTimeMin?.let { "%02d:%02d".format(it / 60, it % 60) } ?: "")
 }
@@ -117,19 +124,19 @@ private fun todoTime(t: TimeEntryEntity, zone: ZoneId): String {
 private fun todoStates(context: Context): Flow<List<TodoRowState>> {
 	val c = (context.applicationContext as ActivityTrackApp).container
 	return combine(
-		c.entries.todos, c.entries.openEntries, c.masterData.clients,
+		todosPlanned(c.entries), c.masterData.clients,
 		c.settings.settings.map { it.widgetTodoWindowHours }.distinctUntilChanged(), minuteTicks(),
-	) { open, entries, clients, window, now -> todoRows(open, entries, clients.associateBy { it.id }, window, Instant.ofEpochMilli(now)) }
+	) { (open, planned), clients, window, now -> todoRows(open, planned, clients.associateBy { it.id }, window, Instant.ofEpochMilli(now)) }
 }
 
-private fun todoRows(open: List<TimeEntryEntity>, entries: List<TimeEntryEntity>, clients: Map<Long, ClientEntity>, window: Int, now: Instant): List<TodoRowState> {
+private fun todoRows(open: List<TimeEntryEntity>, planned: Map<Long, List<SegmentEntity>>, clients: Map<Long, ClientEntity>, window: Int, now: Instant): List<TodoRowState> {
 	val zone = ZoneId.systemDefault()
 	/* the same split as the Home Pianificate tab: overdue first, by moment */
-	return plannedSplit(open, null, window, now, zone).dated
+	return plannedSplit(open, null, window, now, zone, planned).dated
 		.take(MAX_ROWS)
 		.map { t ->
 			TodoRowState(
-				t, todoTime(t, zone), t.clientId?.let { clients[it]?.name }, displayOf(t, now), t.clientId != null,
+				t, todoTime(t, planned[t.id].orEmpty(), zone), t.clientId?.let { clients[it]?.name }, displayOf(t, now, planned[t.id].orEmpty()), t.clientId != null,
 			)
 		}
 }
