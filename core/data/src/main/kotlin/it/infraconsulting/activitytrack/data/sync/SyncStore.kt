@@ -9,6 +9,7 @@ import it.infraconsulting.activitytrack.domain.sync.SyncMapping
 import it.infraconsulting.activitytrack.domain.sync.WireException
 import it.infraconsulting.activitytrack.domain.sync.WireKind
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -16,6 +17,7 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 
 /*
  * Who is the source of trust when the phone and the server migrated the same
@@ -187,6 +189,103 @@ class SyncStore(
 		else -> false
 	}
 
+	/*
+	 * Two nodes at work on the same activity: the server refuses a push that
+	 * would leave it against the model (SYNC.md §1.1) and would refuse it for
+	 * ever, as the changes stay here. After the pull both sides are here and
+	 * are put together as the server does with what it can merge itself, and
+	 * as the PC library does (reconcile.py): CLOSED wins over a segment left
+	 * open, the latest of two open segments stays open, the plan goes once
+	 * the activity started; work done here after the closing is kept. An
+	 * activity whose times changed for this is marked to check. True when
+	 * something changed, to be pushed (issue #199).
+	 */
+	fun settle(): Boolean {
+		val refused = LinkedHashMap<String, String>()
+		for (r in db.rows("SELECT type, uid, message FROM sync_error WHERE type IN ('entry', 'segment')")) {
+			val rule = (r[2] as String?)?.substringAfterLast('(', "")?.removeSuffix(")")?.takeIf { it in RULES } ?: continue
+			val (type, uid) = r[0] as String to r[1] as String
+			val entry = if (type == "entry") uid else text((records.read(type, uid) ?: shadow(type, uid))?.get("entryUid"))
+			if (entry != null) refused.putIfAbsent(entry, rule)
+		}
+		return refused.map { (uid, rule) -> settle(uid, rule) }.any { it }
+	}
+
+	private fun settle(uid: String, rule: String): Boolean {
+		val e = records.read("entry", uid) ?: return false
+		if (text(e["kind"]) == "ABSENCE") return false
+		val time = now()
+		var changed = false
+		fun set(type: String, id: String, fields: Map<String, JsonElement>) {
+			val old = records.read(type, id) ?: return
+			val diff = fields.filter { (k, v) -> old[k] != v }
+			if (diff.isEmpty()) return
+			applying { records.write(type, id, JsonObject(diff)) }
+			log(type, id, "upsert")
+			changed = true
+		}
+		fun drop(id: String) {
+			applying { records.delete("segment", id) }
+			log("segment", id, "delete")
+			changed = true
+		}
+		class Seg(val uid: String, val kind: String?, val start: Long, val end: Long?, val planned: Boolean)
+		val segments = db.rows(
+			"SELECT s.uid, s.kind, s.start_utc_ms, s.end_utc_ms, s.planned FROM segment s JOIN time_entry t ON t.id = s.entry_id WHERE t.uid = ? ORDER BY s.start_utc_ms, s.id", uid,
+		).map { Seg(it[0] as String, it[1] as String?, it[2] as Long, it[3] as Long?, it[4] as Long != 0L) }
+		fun close(s: Seg, at: Long) = if (s.start < at) set("segment", s.uid, mapOf("endUtcMs" to JsonPrimitive(at))) else drop(s.uid)
+		val real = segments.filter { !it.planned }
+		val opened = real.filter { it.end == null }
+		val there = shadow("entry", uid)
+		var status = text(e["status"])
+		var closed = long(e["closedUtcMs"])
+		if (rule == "closed_open_segment" && text(there?.get("status")) == "CLOSED") {
+			/* the closing elsewhere is later than the status waiting here */
+			status = "CLOSED"
+			closed = long(there?.get("closedUtcMs"))
+		}
+		/* worked on here, put back among the to-dos there: the work stays */
+		if (status == "TODO" && real.isNotEmpty())
+			status = if (opened.isEmpty()) "CLOSED" else "RUNNING"
+		if (status != "TODO")
+			segments.filter { it.planned }.forEach { drop(it.uid) }
+		val fields = linkedMapOf<String, JsonElement>("status" to JsonPrimitive(status), "mode" to JsonNull)
+		if (status == "CLOSED") {
+			val at = closed ?: time
+			fields["closedUtcMs"] = JsonPrimitive(at)
+			for (s in opened) {
+				/* the segment ended here to open this one had ended earlier there: that end holds */
+				for (b in real.filter { it.end == s.start }) {
+					val end = long(shadow("segment", b.uid)?.get("endUtcMs"))
+					if (end != null && end < b.end!!)
+						set("segment", b.uid, mapOf("endUtcMs" to JsonPrimitive(maxOf(end, b.start))))
+				}
+				/* work gone on here after the closing keeps what it recorded; a pause does not */
+				close(s, if (s.start >= at && s.kind != "PAUSE") time else at)
+				fields["needsReview"] = JsonPrimitive(true)
+			}
+		} else if (opened.isNotEmpty()) {
+			opened.zipWithNext { s, after ->
+				close(s, after.start)
+				fields["needsReview"] = JsonPrimitive(true)
+			}
+			fields["mode"] = JsonPrimitive(opened.last().kind)
+		}
+		val waiting = hasChanges("entry", uid)
+		set("entry", uid, fields)
+		/* what waited here with these values lost to a later one on the server: it is said again */
+		if (!changed && waiting && RESTATED.any { k -> records.read("entry", uid)?.get(k) != there?.get(k) }) {
+			log("entry", uid, "upsert")
+			changed = true
+		}
+		if (changed) set("entry", uid, mapOf("updatedUtcMs" to JsonPrimitive(time)))
+		return changed
+	}
+
+	private fun text(v: JsonElement?): String? = (v as? JsonPrimitive)?.contentOrNull
+
+	private fun long(v: JsonElement?): Long? = (v as? JsonPrimitive)?.longOrNull
+
 	/* Entries whose segments overlap after a merge are marked to review (issue #119, SYNC.md §11); the mark is synced. */
 	fun review() = db.exec("UPDATE time_entry SET needs_review = 1 WHERE needs_review = 0 AND id IN ($OVERLAPPING)")
 
@@ -202,7 +301,12 @@ class SyncStore(
 	)
 
 	/* nothing to send for [p]: its log rows go */
-	fun skip(p: Pending) = dropChanges(p.type, p.uid, p.maxSeq)
+	fun skip(p: Pending) {
+		dropChanges(p.type, p.uid, p.maxSeq)
+		forgetError(p.type, p.uid)
+	}
+
+	private fun forgetError(type: String, uid: String) = db.exec("DELETE FROM sync_error WHERE type = ? AND uid = ?", type, uid)
 
 	/* the server's answer to a pushed change; returns the error it names, if any */
 	fun pushed(p: Pending, result: JsonObject): String? {
@@ -214,6 +318,8 @@ class SyncStore(
 			recordError(p.type, p.uid, message)
 			return "${p.type} ${p.uid}: $message"
 		}
+		/* refused in an earlier round of this sync, taken now */
+		forgetError(p.type, p.uid)
 		val record = result["record"]?.takeIf { it !is JsonNull }?.jsonObject
 		if (record == null || record["deleted"]?.jsonPrimitive?.booleanOrNull == true) {
 			if (record != null) remove(p.type, p.uid)
@@ -222,7 +328,7 @@ class SyncStore(
 			return null
 		}
 		val fields = record["fields"]?.jsonObject ?: return "${p.type} ${p.uid}: answer without fields"
-		/* edited again while the push travelled: keep the new values, push them next */
+		/* edited again while the push travelled: keep the new values, push them next; a refused delete (in_use) brings the record back */
 		var error: String? = null
 		if (!hasChanges(p.type, p.uid, p.maxSeq))
 			try {
@@ -235,7 +341,9 @@ class SyncStore(
 			}
 		applying { markCentral(p.type, p.uid, record) }
 		putShadow(p.type, p.uid, fields)
-		dropChanges(p.type, p.uid, p.maxSeq)
+		/* a delete refused whose record cannot be put back yet stays: asked again, the answer brings it once what it names is here */
+		if (error == null || p.op != "delete")
+			dropChanges(p.type, p.uid, p.maxSeq)
 		return error?.let {
 			recordError(p.type, p.uid, it)
 			"${p.type} ${p.uid}: $it"
@@ -695,6 +803,12 @@ class SyncStore(
 	}
 
 	private companion object {
+		/* the server's rules across an activity and its segments (SYNC.md §1.1), as the detail of a refused change */
+		val RULES = setOf("planned_not_todo", "open_segments", "closed_open_segment", "todo_real_segments", "mode_mismatch")
+
+		/* the fields a settled activity says again */
+		val RESTATED = listOf("status", "mode", "closedUtcMs")
+
 		/* the entries with two segments over the same time */
 		const val OVERLAPPING = "SELECT DISTINCT a.entry_id FROM segment a JOIN segment b ON a.entry_id = b.entry_id AND a.id < b.id " +
 			"WHERE a.start_utc_ms < coalesce(b.end_utc_ms, 9000000000000000000) AND b.start_utc_ms < coalesce(a.end_utc_ms, 9000000000000000000)"

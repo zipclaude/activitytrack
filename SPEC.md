@@ -300,6 +300,13 @@ Optional: without a server the app works alone, as before.
 - **Conflicts**: overlapping segments after a sync mark the entry "to
   check", as does the server when it ended an open segment by itself; the
   mark goes when the segments are corrected. What the server refuses is listed with "discard the change".
+- **Two devices on the same activity** whose changes together break the model,
+  which the server refuses: after the pull the phone puts them together, as the
+  PC interfaces do, and sends the result. A closing done elsewhere wins over a
+  segment left open here, which ends with it; work begun here after the closing
+  is kept, up to now; of two open segments the latest goes on; the plan goes
+  once the activity started. An activity whose times changed is "to check".
+- **Master data deleted here but in use** for the server come back.
   Without `concurrentEntries` two running entries after a pull: the older
   ones are suspended, with a notification.
 - **Attachments**: the record first, the file apart; downloads on unmetered

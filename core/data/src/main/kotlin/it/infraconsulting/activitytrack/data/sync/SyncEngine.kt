@@ -81,6 +81,8 @@ class SyncEngine(
 
 	suspend fun sync(): Result {
 		val errors = ArrayList<String>()
+		/* what the last push refused: a round may settle what the one before it could not */
+		var refused = emptyList<String>()
 		var offset = 0L
 		var pulled = 0
 		try {
@@ -138,7 +140,9 @@ class SyncEngine(
 			db.run { it.reviewed() }
 			var restarted = false
 			for (round in 1..4) {
-				val out = push(errors) { offset = it }
+				val refusedNow = ArrayList<String>()
+				val out = push(refusedNow) { offset = it }
+				refused = refusedNow
 				val came = try {
 					pull(errors) { offset = it }
 				} catch (e: CursorAhead) {
@@ -150,11 +154,14 @@ class SyncEngine(
 				}
 				pushed += out
 				pulled += came
+				/* two nodes at work on one activity: both sides are here now */
+				val settled = db.run { it.settle() }
 				/* a merge may leave overlapping segments: the mark travels too */
 				db.run { it.review() }
 				/* only refused changes left: another round would send them again */
-				if (db.run { it.pending(1).isEmpty() } || (out == 0 && came == 0)) break
+				if (db.run { it.pending(1).isEmpty() } || (out == 0 && came == 0 && !settled)) break
 			}
+			errors += refused
 			/* the data are through, whatever happens to the files */
 			db.run { it.finished(offset, errors.firstOrNull()) }
 			files?.let {
@@ -339,6 +346,9 @@ class SyncEngine(
 			val records = answer["records"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
 			val gone = answer["gone"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
 			val next = answer["cursor"]?.jsonPrimitive?.longOrNull ?: throw SyncFailed("pull answer without cursor")
+			/* a record comes again in its own page when another one needed it earlier: the newer version holds */
+			val sent = (records + gone).map { it.id() }.toSet()
+			held.removeAll { it.id() in sent }
 			db.run { store ->
 				var left = records
 				while (left.isNotEmpty()) {
@@ -363,7 +373,7 @@ class SyncEngine(
 				left(store, gone)
 				kept += store.kept
 				/* never past a record held aside */
-				store.setCursor(if (held.isEmpty()) next else safeCursor(held))
+				store.setCursor(if (held.isEmpty()) next else minOf(next, safeCursor(held)))
 			}
 			count += records.size
 			cursor = next
@@ -421,7 +431,7 @@ class SyncEngine(
 		return left
 	}
 
-	/* the cursor just before the earliest of [held] (records carry their revision) */
+	/* the cursor just before the earliest of [held]; a record's revision may be past its page's cursor (SYNC.md §5) */
 	private fun safeCursor(held: List<JsonObject>): Long =
 		(held.mapNotNull { it["rev"]?.jsonPrimitive?.longOrNull }.minOrNull() ?: 1L) - 1
 

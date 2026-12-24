@@ -48,6 +48,12 @@ class SyncEngineTest {
 		var tombstones = false
 		/* records per pull page */
 		var page = Int.MAX_VALUE
+		/* the rules across an activity and its segments are judged on what the push leaves, and break it all for that activity (SYNC.md §1.1) */
+		var rules = false
+		/* deletes answered as of master data in use: conflict, with the live record */
+		val inUse = HashSet<String>()
+		/* the server's own order of a page: records others refer to come early, whatever their revision */
+		var early = emptyList<Pair<String, String>>()
 		/* 409 to a cursor after the last revision; [headRev]: what the head says, when not the truth */
 		var cursorAhead = false
 		var headRev: Long? = null
@@ -81,12 +87,46 @@ class SyncEngineTest {
 			},
 		)
 
+		private fun entryOf(c: JsonObject): String? {
+			val uid = c["uid"]!!.jsonPrimitive.content
+			if (c["type"]!!.jsonPrimitive.content != "segment") return null
+			return ((c["fields"] as? JsonObject)?.get("entryUid") ?: records["segment" to uid]?.fields?.get("entryUid"))?.jsonPrimitive?.content
+		}
+
+		/* activity -> the rule the push would leave it breaking */
+		private fun broken(changes: List<JsonObject>): Map<String, String> {
+			val after = HashMap<Pair<String, String>, Map<String, JsonElement>>()
+			records.forEach { (k, r) -> if (!r.deleted) after[k] = r.fields.toMap() }
+			for (c in changes) {
+				val k = c["type"]!!.jsonPrimitive.content to c["uid"]!!.jsonPrimitive.content
+				if (c["op"]!!.jsonPrimitive.content == "delete") after.remove(k) else after[k] = after[k].orEmpty() + c["fields"]!!.jsonObject
+			}
+			fun str(v: JsonElement?) = v?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
+			val out = HashMap<String, String>()
+			for ((k, e) in after) {
+				if (k.first != "entry") continue
+				val segs = after.filter { it.key.first == "segment" && str(it.value["entryUid"]) == k.second }.values
+				val planned = segs.filter { str(it["planned"]) == "true" }
+				val open = segs.filter { it !in planned && str(it["endUtcMs"]) == null }
+				val status = str(e["status"])
+				when {
+					status != "TODO" && planned.isNotEmpty() -> out[k.second] = "planned_not_todo"
+					status == "TODO" && segs.size > planned.size -> out[k.second] = "todo_real_segments"
+					open.size > 1 -> out[k.second] = "open_segments"
+					status == "CLOSED" && open.isNotEmpty() -> out[k.second] = "closed_open_segment"
+					str(e["mode"]) != open.firstOrNull()?.let { str(it["kind"]) } -> out[k.second] = "mode_mismatch"
+				}
+			}
+			return out
+		}
+
 		override suspend fun send(method: String, path: String, body: String?): SyncTransport.Reply {
 			if (revoked) return SyncTransport.Reply(401, """{"error":"revoked"}""")
 			incompatible?.let { return SyncTransport.Reply(426, """{"error":"$it","server":"2.0.0","schema":4,"minSchema":2}""") }
 			if (path == "sync/head") return SyncTransport.Reply(200, """{"rev":${headRev ?: rev},"serverTime":0,"filesMaxMb":1}""")
 			val out: JsonObject = if (path == "sync/push") {
 				val changes = Json.parseToJsonElement(body!!).jsonObject["changes"]!!.jsonArray.map { it.jsonObject }
+				val broken = if (rules) broken(changes) else emptyMap()
 				JsonObject(
 					mapOf(
 						"serverTime" to JsonPrimitive(0),
@@ -96,6 +136,11 @@ class SyncEngineTest {
 								val uid = c["uid"]!!.jsonPrimitive.content
 								if (tombstones && records[type to uid]?.deleted == true)
 									return@map JsonObject(mapOf("uid" to JsonPrimitive(uid), "status" to JsonPrimitive("conflict"), "record" to wire(type, uid, records.getValue(type to uid))))
+								(broken[uid] ?: broken[entryOf(c)])?.let { rule ->
+									return@map JsonObject(mapOf("uid" to JsonPrimitive(uid), "status" to JsonPrimitive("error"), "error" to JsonPrimitive("invalid"), "detail" to JsonPrimitive(rule)))
+								}
+								if (uid in inUse && c["op"]!!.jsonPrimitive.content == "delete")
+									return@map JsonObject(mapOf("uid" to JsonPrimitive(uid), "status" to JsonPrimitive("conflict"), "detail" to JsonPrimitive("in_use"), "record" to wire(type, uid, records.getValue(type to uid))))
 								if (uid in refuse)
 									return@map JsonObject(mapOf("uid" to JsonPrimitive(uid), "status" to JsonPrimitive("error"), "error" to JsonPrimitive("forbidden")))
 								/* as ActivityTrack Web: a new entry needs its required fields, and the external key is unique with the company */
@@ -131,7 +176,7 @@ class SyncEngineTest {
 						"serverTime" to JsonPrimitive(0),
 						"cursor" to JsonPrimitive(if (more) newer.last().value.rev else rev),
 						"more" to JsonPrimitive(more),
-						"records" to JsonArray(newer.map { (k, r) -> wire(k.first, k.second, r) }),
+						"records" to JsonArray((early.filter { it in records && records.getValue(it).rev > cursor } + newer.map { it.key }).distinct().map { k -> wire(k.first, k.second, records.getValue(k)) }),
 						"gone" to JsonArray(gone.map { (t, u) -> JsonObject(mapOf("type" to JsonPrimitive(t), "uid" to JsonPrimitive(u))) }),
 					),
 				)
@@ -1174,5 +1219,156 @@ class SyncEngineTest {
 		sync(a)
 		assertEquals(false, runBlocking { a.db.run { it.discard("company", acme) } })
 		assertEquals(1L, a.one("SELECT COUNT(*) FROM time_entry"))
+	}
+
+	/* ---------------------------------------------------------------- two nodes on one activity (reconcile.py of the PC library) */
+
+	private fun edit(type: String, uid: String, vararg fields: Pair<String, Any?>) = server.records.getValue(type to uid).let { r ->
+		fields.forEach { (k, v) -> r.fields[k] = when (v) { null -> JsonNull; is Number -> JsonPrimitive(v); is Boolean -> JsonPrimitive(v); else -> JsonPrimitive(v.toString()) } }
+		r.rev = ++server.rev
+	}
+
+	/* an activity RUNNING on both sides with work open since 1000; its uid and the segment's */
+	private fun runningThere(a: Phone): Pair<String, String> {
+		val e = entry(a, company(a, "Acme"), "Patching")
+		a.sql.exec("UPDATE time_entry SET status = 'RUNNING', mode = 'WORK' WHERE uid = ?", e)
+		val s = segment(a, e, 1000, null)
+		server.rules = true
+		sync(a)
+		assertEquals(JsonPrimitive("WORK"), server.records["entry" to e]!!.fields["mode"])
+		return e to s
+	}
+
+	/* the segments of [e] on the server, by start: "KIND start-end" */
+	private fun there(e: String) = server.records.filter { (k, r) -> k.first == "segment" && !r.deleted && r.fields["entryUid"] == JsonPrimitive(e) }.values
+		.sortedBy { it.fields["startUtcMs"]!!.jsonPrimitive.content.toLong() }
+		.map { r -> r.fields["kind"]!!.jsonPrimitive.content + " " + r.fields["startUtcMs"]!!.jsonPrimitive.content + "-" + r.fields["endUtcMs"]!!.let { if (it is JsonNull) "" else it.jsonPrimitive.content } }
+
+	private fun settled(a: Phone) {
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_change"))
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_error"))
+		assertNull(a.one("SELECT last_error FROM sync_state"))
+	}
+
+	/* switched to a pause here at [at], offline */
+	private fun switchHere(a: Phone, e: String, s: String, kind: String, at: Long) {
+		a.sql.exec("UPDATE segment SET end_utc_ms = ? WHERE uid = ?", at, s)
+		a.sql.exec("UPDATE segment SET kind = ? WHERE uid = ?", kind, segment(a, e, at, null))
+		a.sql.exec("UPDATE time_entry SET mode = ? WHERE uid = ?", kind, e)
+	}
+
+	@Test
+	fun aSwitchSentAfterTheClosingElsewhereSettles() {
+		val a = phone()
+		val (e, s) = runningThere(a)
+		switchHere(a, e, s, "PAUSE", 2000)
+		edit("segment", s, "endUtcMs" to 3000)
+		edit("entry", e, "status" to "CLOSED", "mode" to null, "closedUtcMs" to 3000)
+		val r = sync(a)
+		assertEquals(emptyList(), r.errors)
+		assertEquals(listOf("WORK 1000-2000", "PAUSE 2000-3000"), there(e))
+		val now = server.records.getValue("entry" to e).fields
+		assertEquals(listOf("CLOSED", "null", "3000", "true"), listOf("status", "mode", "closedUtcMs", "needsReview").map { now[it]!!.let { v -> if (v is JsonNull) "null" else v.jsonPrimitive.content } })
+		assertEquals(a.records.read("entry", e), JsonObject(now.filterKeys { it in a.records.read("entry", e)!! }))
+		settled(a)
+	}
+
+	/* work begun here after the closing keeps its time; the end given there to the segment before holds; a pause after it goes */
+	@Test
+	fun workAfterTheClosingElsewhereIsKept() {
+		for (kind in listOf("TRAVEL", "PAUSE")) {
+			val a = phone()
+			val (e, s) = runningThere(a)
+			switchHere(a, e, s, kind, 5000)
+			edit("segment", s, "endUtcMs" to 3000)
+			edit("entry", e, "status" to "CLOSED", "mode" to null, "closedUtcMs" to 3000)
+			sync(a)
+			val left = there(e)
+			assertEquals("WORK 1000-3000", left.first())
+			if (kind == "TRAVEL")
+				assertTrue(left.size == 2 && left[1].startsWith("TRAVEL 5000-1"), "$left")
+			else
+				assertEquals(1, left.size)
+			assertEquals("CLOSED", a.one("SELECT status FROM time_entry WHERE uid = ?", e))
+			assertEquals(1L, a.one("SELECT needs_review FROM time_entry WHERE uid = ?", e))
+			settled(a)
+			server.records.clear()
+		}
+	}
+
+	@Test
+	fun ofTwoOpenSegmentsTheLatestStaysOpen() {
+		val a = phone()
+		val (e, s) = runningThere(a)
+		switchHere(a, e, s, "TRAVEL", 2000)
+		edit("segment", s, "endUtcMs" to 2500)
+		val other = SyncIds.random()
+		server.put("segment", other, server.records.getValue("segment" to s).fields + mapOf("kind" to JsonPrimitive("PAUSE"), "startUtcMs" to JsonPrimitive(2500), "endUtcMs" to JsonNull))
+		edit("entry", e, "mode" to "PAUSE")
+		sync(a)
+		assertEquals(listOf("WORK 1000-2000", "TRAVEL 2000-2500", "PAUSE 2500-"), there(e))
+		assertEquals("RUNNING" to "PAUSE", a.one("SELECT status FROM time_entry WHERE uid = ?", e) to a.one("SELECT mode FROM time_entry WHERE uid = ?", e))
+		assertEquals(1L, a.one("SELECT needs_review FROM time_entry WHERE uid = ?", e))
+		settled(a)
+	}
+
+	@Test
+	fun aStartWinsOverAPlanAddedElsewhere() {
+		val a = phone()
+		val e = entry(a, company(a, "Acme"), "Patching")
+		a.sql.exec("UPDATE time_entry SET status = 'TODO' WHERE uid = ?", e)
+		val plan = segment(a, e, 9000, 9900, planned = true)
+		server.rules = true
+		sync(a)
+		a.sql.exec("DELETE FROM segment WHERE uid = ?", plan)
+		segment(a, e, 1000, null)
+		a.sql.exec("UPDATE time_entry SET status = 'RUNNING', mode = 'WORK' WHERE uid = ?", e)
+		server.put("segment", SyncIds.random(), server.records.getValue("segment" to plan).fields + mapOf("startUtcMs" to JsonPrimitive(9900), "endUtcMs" to JsonPrimitive(9950)))
+		assertEquals(emptyList(), sync(a).errors)
+		assertEquals(listOf("WORK 1000-"), there(e))
+		/* no time changed: nothing to check */
+		assertEquals(0L, a.one("SELECT needs_review FROM time_entry WHERE uid = ?", e))
+		settled(a)
+	}
+
+	/* the server keeps a company in use: it comes back here */
+	@Test
+	fun aRefusedDeleteOfMasterDataPutsItBack() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		sync(a)
+		a.sql.exec("DELETE FROM company WHERE uid = ?", acme)
+		server.inUse += acme
+		assertEquals(emptyList(), sync(a).errors)
+		assertEquals("Acme", a.one("SELECT name FROM company WHERE uid = ?", acme))
+		settled(a)
+	}
+
+	/* a page may start with a record whose revision is past its cursor; held, it must not move the cursor over the pages between */
+	@Test
+	fun aRecordAheadOfItsPageDoesNotMoveTheCursor() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		val old = entry(a, acme, "old")
+		sync(a)
+		a.sql.exec("UPDATE sync_state SET realign = 1, cursor = 0")
+		a.sql.exec("DELETE FROM sync_shadow")
+		val base = server.records.getValue("entry" to old).fields
+		val between = SyncIds.random()
+		server.put("entry", between, base + ("activity" to JsonPrimitive("between")))
+		val bad = SyncIds.random()
+		server.put("entry", bad, base + ("companyUid" to JsonPrimitive(SyncIds.random())))
+		server.page = 1
+		server.early = listOf("entry" to bad)
+		/* the network goes after the first page */
+		var pulls = 0
+		val cut = object : SyncTransport by server {
+			override suspend fun send(method: String, path: String, body: String?): SyncTransport.Reply {
+				if (path.startsWith("sync/pull") && ++pulls > 1) throw java.io.IOException("cut")
+				return server.send(method, path, body)
+			}
+		}
+		assertFailsWith<java.io.IOException> { runBlocking { SyncEngine(a.db, cut, files = a.files).sync() } }
+		assertTrue(a.one("SELECT cursor FROM sync_state") as Long <= server.records.getValue("entry" to old).rev)
 	}
 }
