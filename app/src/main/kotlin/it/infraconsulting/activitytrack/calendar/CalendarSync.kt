@@ -156,7 +156,7 @@ class CalendarSync(private val context: Context, private val container: AppConta
 			/* planned to-dos reach into the future */
 			val windowEnd = to.plusDays(FUTURE_DAYS + 1).atStartOfDay(zone).toInstant().toEpochMilli()
 			dropLegacyPlans()
-			apply(planned, existing(windowStart, windowEnd), localCalendars()) { s.calendarFor(it) }
+			apply(inWindow(planned, windowStart, windowEnd), existing(windowStart, windowEnd), localCalendars()) { s.calendarFor(it) }
 		}
 	}
 
@@ -185,6 +185,7 @@ class CalendarSync(private val context: Context, private val container: AppConta
 
 	private fun existing(fromMs: Long, toMs: Long): Map<String, Existing> {
 		val out = HashMap<String, Existing>()
+		val twice = ArrayList<Long>()
 		resolver.query(
 			Events.CONTENT_URI,
 			arrayOf(Events._ID, Events.CALENDAR_ID, Events.CUSTOM_APP_URI, Events.DTSTART, Events.DTEND, Events.TITLE, Events.DESCRIPTION, Events.EVENT_LOCATION, Events.ACCESS_LEVEL),
@@ -201,9 +202,13 @@ class CalendarSync(private val context: Context, private val container: AppConta
 					uri.startsWith(URI_PREFIX) -> uri.removePrefix(URI_PREFIX)
 					else -> continue
 				}
-				out[key] = Existing(c.getLong(0), c.getLong(1), key, c.getLong(3), c.getLong(4), c.getString(5), c.getString(6), c.getString(7), c.getInt(8))
+				out.put(key, Existing(c.getLong(0), c.getLong(1), key, c.getLong(3), c.getLong(4), c.getString(5), c.getString(6), c.getString(7), c.getInt(8)))
+					?.let { twice += it.id }
 			}
 		}
+		/* copies of one event, written again and again before issue #199 */
+		for (id in twice)
+			resolver.delete(eventUri(id), null, null)
 		return out
 	}
 
@@ -308,5 +313,14 @@ class CalendarSync(private val context: Context, private val container: AppConta
 		const val FULL_DAYS = 90L
 		/* planned to-dos synced up to a year ahead */
 		const val FUTURE_DAYS = 365L
+
+		/*
+		 * The events that start in the window [existing] looks in, by the same
+		 * rule. One outside (a plan over a year ahead, a whole day whose UTC
+		 * midnight falls before the local one) is never found again, and was
+		 * written anew at every sync.
+		 */
+		internal fun inWindow(planned: List<PlannedEvent>, fromMs: Long, toMs: Long): List<PlannedEvent> =
+			planned.filter { it.start.toEpochMilli() in fromMs until toMs }
 	}
 }
