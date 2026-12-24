@@ -5,16 +5,16 @@ package it.infraconsulting.activitytrack.quick
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
 import androidx.glance.GlanceId
-import androidx.glance.Image
-import androidx.glance.ImageProvider
-import androidx.glance.layout.Box
-import androidx.glance.layout.size
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
+import androidx.glance.Image
+import androidx.glance.ImageProvider
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
@@ -29,12 +29,14 @@ import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.layout.Alignment
+import androidx.glance.layout.Box
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.Spacer
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
 import androidx.glance.layout.padding
+import androidx.glance.layout.size
 import androidx.glance.layout.width
 import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
@@ -42,33 +44,33 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import it.infraconsulting.activitytrack.ActivityTrackApp
 import it.infraconsulting.activitytrack.R
+import it.infraconsulting.activitytrack.data.db.ClientEntity
+import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
+import it.infraconsulting.activitytrack.data.repo.OnRunning
 import it.infraconsulting.activitytrack.data.repo.StartRequest
 import it.infraconsulting.activitytrack.data.repo.ValidationException
 import it.infraconsulting.activitytrack.data.repo.plan
-import it.infraconsulting.activitytrack.domain.model.QuickAction
-import it.infraconsulting.activitytrack.data.repo.plan
+import it.infraconsulting.activitytrack.domain.activity.ActivityStatus
 import it.infraconsulting.activitytrack.domain.activity.DisplayState
-import it.infraconsulting.activitytrack.notify.isTicking
-import it.infraconsulting.activitytrack.ui.common.displayStyle
-import it.infraconsulting.activitytrack.ui.todo.displayOf
+import it.infraconsulting.activitytrack.domain.model.QuickAction
 import it.infraconsulting.activitytrack.domain.model.SegmentKind
+import it.infraconsulting.activitytrack.notify.isTicking
 import it.infraconsulting.activitytrack.ui.Screen
 import it.infraconsulting.activitytrack.ui.common.displayName
+import it.infraconsulting.activitytrack.ui.common.displayStyle
 import it.infraconsulting.activitytrack.ui.home.plannedSplit
+import it.infraconsulting.activitytrack.ui.todo.displayOf
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import it.infraconsulting.activitytrack.data.db.ClientEntity
-import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.withLock
 
 /*
  * 4×2 widget with the TODO activities (issue #62): the next ones (window a
@@ -143,31 +145,29 @@ private fun todoRows(open: List<TimeEntryEntity>, entries: List<TimeEntryEntity>
 class WidgetTodoStartAction : ActionCallback {
 	override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
 		val c = (context.applicationContext as ActivityTrackApp).container
-		val t = c.entries.find(parameters[TODO] ?: return) ?: return
-		for (e in c.entries.openEntries.first())
-			if (e.isTicking && e.mode != SegmentKind.PAUSE)
-				try {
-					c.entries.suspend(e.id)
-				} catch (x: Exception) {
-					Log.i("Widget", "entry ${e.id} not suspended: ${x.message}")
-				}
+		val id = parameters[TODO] ?: return
 		try {
-			c.entries.startTodo(t.id, SegmentKind.WORK)
+			widgetStarts.withLock {
+				/* a second tap on a row still drawn: suspending the others would suspend the one just started */
+				val t = c.entries.find(id)?.takeIf { it.status == ActivityStatus.TODO && it.deletedUtcMs == null } ?: return@withLock
+				val others = c.entries.openEntries.first().filter { it.isTicking && it.mode != SegmentKind.PAUSE }.associate { it.id to OnRunning.SUSPEND }
+				/* in one transaction: refused, nothing is suspended either */
+				c.entries.start(StartRequest(SegmentKind.WORK, clientId = null, todoId = t.id), others)
+			}
 		} catch (e: ValidationException) {
-			Log.i("Widget", "to-do ${t.id} not started: ${e.message}")
+			Log.i("Widget", "to-do $id not started: ${e.message}")
 		}
 	}
 }
 
 class TodoWidget : GlanceAppWidget() {
 	override suspend fun provideGlance(context: Context, id: GlanceId) {
-		if (!widgetsAllowed(context))
-			return provideContent { GlanceTheme { DisabledWidget(context) } }
+		val policy = policyNow(context)
 		val states = todoStates(context)
 		val first = states.first()
 		provideContent {
 			val rows by states.collectAsState(first)
-			GlanceTheme { TodoContent(context, rows) }
+			WidgetFrame(context, policy) { TodoContent(context, rows) }
 		}
 	}
 

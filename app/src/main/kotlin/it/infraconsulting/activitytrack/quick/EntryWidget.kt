@@ -5,6 +5,8 @@ package it.infraconsulting.activitytrack.quick
 import android.content.Context
 import android.util.Log
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -38,27 +40,30 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import it.infraconsulting.activitytrack.ActivityTrackApp
 import it.infraconsulting.activitytrack.R
-import it.infraconsulting.activitytrack.domain.policy.EntrySource
-import it.infraconsulting.activitytrack.domain.policy.Feature
-import it.infraconsulting.activitytrack.data.repo.StartRequest
-import it.infraconsulting.activitytrack.data.repo.ValidationException
-import it.infraconsulting.activitytrack.domain.model.QuickAction
-import it.infraconsulting.activitytrack.domain.activity.DisplayState
-import it.infraconsulting.activitytrack.notify.displayedState
-import it.infraconsulting.activitytrack.notify.ongoingActions
-import it.infraconsulting.activitytrack.ui.common.displayName
-import it.infraconsulting.activitytrack.domain.model.SegmentKind
-import it.infraconsulting.activitytrack.ui.Screen
-import it.infraconsulting.activitytrack.ui.common.style
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import it.infraconsulting.activitytrack.data.db.ClientEntity
 import it.infraconsulting.activitytrack.data.db.CompanyEntity
 import it.infraconsulting.activitytrack.data.db.SegmentEntity
 import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
+import it.infraconsulting.activitytrack.data.repo.StartRequest
+import it.infraconsulting.activitytrack.data.repo.ValidationException
+import it.infraconsulting.activitytrack.domain.activity.DisplayState
+import it.infraconsulting.activitytrack.domain.model.QuickAction
+import it.infraconsulting.activitytrack.domain.model.SegmentKind
+import it.infraconsulting.activitytrack.domain.policy.EntrySource
+import it.infraconsulting.activitytrack.domain.policy.Feature
+import it.infraconsulting.activitytrack.domain.policy.Policy
+import it.infraconsulting.activitytrack.notify.commandLabel
+import it.infraconsulting.activitytrack.notify.displayedState
+import it.infraconsulting.activitytrack.notify.mostRecent
+import it.infraconsulting.activitytrack.notify.ongoingActions
+import it.infraconsulting.activitytrack.notify.resumeAction
+import it.infraconsulting.activitytrack.ui.Screen
+import it.infraconsulting.activitytrack.ui.common.displayName
+import it.infraconsulting.activitytrack.ui.common.style
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.withLock
 
 /*
  * 4×2 widget mirroring the big card of the Home (issue #62): company and
@@ -77,8 +82,9 @@ private data class EntryWidgetState(
 	val title: String,
 	val activity: String?,
 	val state: DisplayState?,
-	val mode: SegmentKind?,
 	val commands: List<QuickAction>,
+	/* the command called "Riprendi", if any */
+	val resume: QuickAction?,
 	val sinceMs: Long?,
 	/* the running segment's length so far; null when nothing runs */
 	val runningMs: Long?,
@@ -107,9 +113,9 @@ private fun entryState(
 	companies: Map<Long, CompanyEntity>,
 	now: Long,
 ): EntryWidgetState {
-	/* the entry the Home would show in its big card: the most recent open one */
-	val e = openEntries.firstOrNull()
-		?: return EntryWidgetState(null, null, context.getString(R.string.home_none), null, null, null, emptyList(), null, null, 0, 0)
+	/* the entry the Home would show in its big card */
+	val e = mostRecent(openEntries, allSegs)
+		?: return EntryWidgetState(null, null, context.getString(R.string.home_none), null, null, emptyList(), null, null, null, 0, 0)
 	val segs = allSegs.filter { it.entryId == e.id }.sortedBy { it.startUtcMs }
 	val open = segs.lastOrNull { it.endUtcMs == null }
 	val shown = displayedState(e, segs, java.time.Instant.ofEpochMilli(now))
@@ -120,8 +126,8 @@ private fun entryState(
 		title = e.clientId?.let { clients[it]?.name } ?: e.companyId?.let { companies[it]?.name } ?: context.getString(R.string.app_name),
 		activity = e.activity,
 		state = shown.state,
-		mode = e.mode,
 		commands = ongoingActions(e),
+		resume = resumeAction(e, segs),
 		sinceMs = shown.since?.toEpochMilli(),
 		/* zero, not a negative time, while a start rounded ahead has not come (issue #179) */
 		runningMs = open?.let { maxOf(0L, now - it.startUtcMs) },
@@ -136,21 +142,23 @@ private fun hm(ms: Long): String {
 }
 
 /* Viaggio as the Home offers it (policy, issue #48): activities started freely and the travel feature on */
-private suspend fun travelAllowed(context: Context): Boolean =
-	(context.applicationContext as ActivityTrackApp).container.policies.now().let { p ->
-		p.entrySource == EntrySource.FREE && p.enabled(Feature.TRAVEL)
-	}
+private fun travelAllowed(p: Policy): Boolean = p.entrySource == EntrySource.FREE && p.enabled(Feature.TRAVEL)
 
 /* Travel from the widget, as from the empty card of the Home: at once, no destination. */
 class WidgetTravelAction : ActionCallback {
 	override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
 		val c = (context.applicationContext as ActivityTrackApp).container
 		/* a widget drawn before the policy changed */
-		if (!travelAllowed(context))
+		if (!travelAllowed(policyNow(context)))
 			return
 		try {
-			val p = c.entries.startProposal(c.masterData.knownSites())
-			c.entries.start(StartRequest(SegmentKind.TRAVEL, clientId = null, companyId = p.companyId, locationKind = p.locationKind), emptyMap())
+			widgetStarts.withLock {
+				/* offered only with nothing open: a second tap, or a start made elsewhere meanwhile, is not another travel */
+				if (c.entries.openEntries.first().isNotEmpty())
+					return@withLock
+				val p = c.entries.startProposal(c.masterData.knownSites())
+				c.entries.start(StartRequest(SegmentKind.TRAVEL, clientId = null, companyId = p.companyId, locationKind = p.locationKind), emptyMap())
+			}
 		} catch (e: ValidationException) {
 			Log.i("Widget", "travel not started: ${e.message}")
 		}
@@ -159,14 +167,12 @@ class WidgetTravelAction : ActionCallback {
 
 class EntryWidget : GlanceAppWidget() {
 	override suspend fun provideGlance(context: Context, id: GlanceId) {
-		if (!widgetsAllowed(context))
-			return provideContent { GlanceTheme { DisabledWidget(context) } }
+		val policy = policyNow(context)
 		val states = entryStates(context)
 		val first = states.first()
-		val canTravel = travelAllowed(context)
 		provideContent {
 			val s by states.collectAsState(first)
-			GlanceTheme { EntryContent(context, s, canTravel) }
+			WidgetFrame(context, policy) { EntryContent(context, s, travelAllowed(it)) }
 		}
 	}
 
@@ -218,7 +224,7 @@ class EntryWidget : GlanceAppWidget() {
 					for ((i, cmd) in s.commands.withIndex()) {
 						if (i > 0) Spacer(GlanceModifier.width(8.dp))
 						CommandCircle(
-							cmd, 40, context.getString(commandLabel(cmd, s.mode)),
+							cmd, 40, context.getString(commandLabel(cmd, s.resume)),
 							actionRunCallback<WidgetCommandAction>(actionParametersOf(ENTRY to s.entryId, COMMAND to cmd.name)),
 						)
 					}

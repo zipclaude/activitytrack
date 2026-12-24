@@ -15,6 +15,7 @@ import it.infraconsulting.activitytrack.ActivityTrackApp
 import it.infraconsulting.activitytrack.MainActivity
 import it.infraconsulting.activitytrack.R
 import it.infraconsulting.activitytrack.data.repo.ValidationException
+import it.infraconsulting.activitytrack.domain.model.QuickAction
 import it.infraconsulting.activitytrack.domain.model.SegmentKind
 import it.infraconsulting.activitytrack.notify.EntryLinks
 import it.infraconsulting.activitytrack.ui.Screen
@@ -34,6 +35,9 @@ class ToggleTileService : TileService() {
 	private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 	private val container get() = (application as ActivityTrackApp).container
 
+	/* the activity and command of the tile as drawn, null before the first drawing or with nothing to toggle */
+	private var shown: Pair<Long, QuickAction>? = null
+
 	override fun onStartListening() {
 		super.onStartListening()
 		scope.launch { render() }
@@ -44,15 +48,16 @@ class ToggleTileService : TileService() {
 		scope.launch {
 			if (!tileAllowed())
 				return@launch
-			val toggled = try {
-				withContext(Dispatchers.Default) { QuickToggle.toggle(container) }
-			} catch (e: ValidationException) {
-				/* double tap: the repository refuses the command as NOT_ALLOWED */
-				Log.i(TAG, "ignored: ${e.message}")
-				true
-			}
-			if (!toggled)
+			/* the command shown: a second tap repeats it and is refused, instead of undoing the first */
+			val tap = shown ?: withContext(Dispatchers.Default) { QuickToggle.offered(container) }?.let { (e, cmd) -> e.id to cmd }
+			if (tap == null)
 				openStart()
+			else
+				try {
+					withContext(Dispatchers.Default) { container.entries.quick(tap.first, tap.second) }
+				} catch (e: ValidationException) {
+					Log.i(TAG, "ignored: ${e.message}")
+				}
 			render()
 		}
 	}
@@ -84,7 +89,9 @@ class ToggleTileService : TileService() {
 			tile.updateTile()
 			return
 		}
-		val e = withContext(Dispatchers.Default) { QuickToggle.target(container) }
+		val offered = withContext(Dispatchers.Default) { QuickToggle.offered(container) }
+		shown = offered?.let { (e, cmd) -> e.id to cmd }
+		val e = offered?.first
 		val title = e?.let { withContext(Dispatchers.Default) { titleOf(it.clientId, it.companyId) } }
 		when {
 			e == null -> {
