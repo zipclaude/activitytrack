@@ -88,6 +88,9 @@ mode   : WORK | TRAVEL | PAUSE      (only when ACTIVE)
   not before the running segment); the notification, widget and tile stop
   at once. Off: times as recorded, segments not editable, forgotten TRAVEL
   and PAUSE segments can still be added. To be settable by policy later.
+- A form saves only the fields changed since it was opened: the others keep the
+  values stored meanwhile (a synchronization, a command from the notification).
+- An end equal to the start is refused; 00:00 – 00:00 is the whole day.
 - With editable times on, every closed segment can be edited (date, start, end, km of a travel) or
   deleted (not the running one, not the only one left); the values entered
   replace the recorded ones (M15).
@@ -100,7 +103,10 @@ mode   : WORK | TRAVEL | PAUSE      (only when ACTIVE)
 Locality (text, exported), location kind (COMPANY / CLIENT / HOME / OTHER),
 notes, external references (n per entry; kind TICKET / URL / UUID / OTHER
 auto-detected), expenses (n per entry, EUR, amount + description + optional
-attachment), attachments (photo, audio, receipt, file).
+attachment), attachments (photo, audio, receipt, file). A photo, voice note or
+receipt the data folder does not take is kept while the screen is open, to try
+again or discard; a rotation ends a voice note and keeps it, a tap beside its
+dialog does nothing.
 
 Coordinates are stored and shown on a map but **never exported**; exports and
 integrations carry only the locality text.
@@ -164,7 +170,9 @@ Absences: FULL_DAY, LATE_ENTRY (time), EARLY_EXIT (time).
   `TYPE_SIGNIFICANT_MOTION` triggers an extra fix.
 - TRAVEL: fix at start, every 5 min, at stop; km estimated per leg between consecutive fixes: the straight line when they are at most 2 min apart,
   else OSRM routing (a road leg over 3 × the straight line is discarded), fallback straight-line distance ×
-  configurable factor; a fix implying more than 250 km/h is left out. `km_declared` overrides `km_estimated` in exports.
+  configurable factor. A road without a route counts as an answer (straight line); with the
+  service unreachable the estimate is tried again for about two hours, then takes the straight line.
+  A fix implying more than 250 km/h is left out. `km_declared` overrides `km_estimated` in exports.
 - Uses: locality proposal (Nominatim), company/client proposal (site within radius),
   location kind, travel track and km, movement alerts.
 - **Track map and export** (issue #155): the map of the movements of an activity, a day, a
@@ -188,7 +196,9 @@ Absences: FULL_DAY, LATE_ENTRY (time), EARLY_EXIT (time).
   (stop), pause yellow (pause), suspend orange (moon), travel blue (car).
 - Glance widgets: 4×1 (running entry with its commands and €, or recent
   clients), 1×1 WORK/PAUSE toggle; Quick Settings tile with the same toggle
-  (added from Settings: some launchers do not list it).
+  (added from Settings: some launchers do not list it). A button gives the
+  command it shows, not the opposite of the current state, so a second tap
+  or a tap on a stale widget, tile or notification changes nothing.
 - Glance widgets 4×2 (issue #62): current activity (the latest open entry
   as on the Home card: company, client, activity, state, work/travel totals,
   elapsed once a minute while it runs, its command buttons with STOP at
@@ -303,7 +313,8 @@ window today (default, from the 06:00 carry-over boundary) / 24 h / 7 d /
 30 d, newest end first. The tabs switch by tap or a horizontal swipe on
 the header; the last one is remembered. The company filter (with the
 "also the entries above" choice) and, on Chiuse, the tag filter act on
-the list shown.
+the list shown. A filter on a company that no longer exists counts as none;
+the running entries are all shown when none is of the company chosen.
 
 **Swipe gestures (M10)**, on Home, Agenda list and To-dos, configurable per
 card type and direction (layout-relative start/end): to-do left = Start,
@@ -315,14 +326,15 @@ the bottom, no reminder nor calendar event, never restored by an import.
 Since 0.8.0 one rule for every row (owner, 2026-10-27; still configurable):
 toward the start the step forward (to-do Start or Done, stopped entry
 Complete), toward the end put off or go back (Postpone or Ignore; Reopen
-on a done to-do or a stopped entry), with Undo for 10 s.
+on a done to-do or a stopped entry), with Undo for 10 s (a message says so
+when the change can no longer be undone).
 
 **Home list (0.8.0)**: under the cards one list of to-dos and stopped
 entries instead of the two tabs, grouped Overdue, Details missing, Today,
 Next days, Earlier, No date, Ignored; one row shape (state mark, title,
 client · kind · state, time). Filters on one row: the period (today from
 the carry-over boundary, 24 h, 3/7/30 d, all; ahead for to-dos, behind for
-what was done; details missing always shown), State (to-dos, details
+what was done; details missing always shown, whatever their age), State (to-dos, details
 missing, done, ignored; default the first two), Company, Tag (entries
 only); grey until changed, all remembered and settable by a policy.
 
@@ -356,7 +368,7 @@ none; interchange `color` "#RRGGBB"). Entry and to-do cards carry a thin
 band at the start edge in the company colour; a to-do list that shows a
 single company uses the client colour. The agenda uses the chosen company
 colours. A to-do **company filter** (Home section and To-dos screen) stays
-until removed; entries are not filtered.
+until removed; entries are not filtered, unless chosen on Home.
 
 **Pickers (M10)**: every date and time field uses the Material date and time
 pickers (optional ones can be cleared).
