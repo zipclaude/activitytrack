@@ -20,7 +20,7 @@ data class HttpReply(val status: Int, val body: String, val headers: Map<String,
 	fun header(name: String): String? = headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
 }
 
-/* The network, given by the app (HttpURLConnection) or by the tests. Throws IOException when unreachable. */
+/* The network, given by the app (HttpURLConnection) or by the tests. Throws IOException when unreachable, NotSentException when sure that nothing went out. */
 fun interface Transport {
 	suspend fun send(call: HttpCall): HttpReply
 }
@@ -42,12 +42,24 @@ class PluginHttpException(val status: Int, val body: String, val url: String) : 
 /* A response that is not the JSON the descriptor expects. */
 class PluginDataException(message: String) : IOException(message)
 
+/* No connection: the request did not leave the phone, any call may be tried again. */
+class NotSentException(cause: IOException) : IOException(cause.message, cause)
+
+/*
+ * A record was being created and the answer did not come, or cannot be
+ * read: the remote service may have it or not. Never tried again on its
+ * own, it could be there twice (issue #199): the user looks first.
+ */
+class PluginUnsureException(cause: IOException) : IOException(cause.message, cause)
+
 /*
  * The HTTP engine of a plugin (issue #48 B2): URLs from the descriptor's
  * expressions, credentials, paging, retries. HTTPS only. Retries: a lost
  * connection, 429 and 502/503/504 are tried again up to [attempts] times,
  * waiting Retry-After or 1, 2, 4… s; a 401 once more if the authorizer can
- * renew its token.
+ * renew its token. A POST of the export creates a record: it is tried again
+ * only when the service surely did not take it (no connection, 429, 503),
+ * otherwise PluginUnsureException.
  */
 class PluginClient(
 	private val plugin: Plugin,
@@ -60,9 +72,16 @@ class PluginClient(
 	suspend fun call(req: Request, env: EvalEnv, body: JsonElement? = null): JsonElement =
 		parse(exchange(req.method, url(req.path, req.query, env), body, env))
 
-	/* A call by method and path expression (export calls). */
-	suspend fun call(method: String, path: Expr, env: EvalEnv, body: JsonElement? = null): JsonElement =
-		parse(exchange(method, url(path, emptyMap(), env), body, env))
+	/* A call by method and path expression (export calls): a POST creates, the others can be repeated. */
+	suspend fun call(method: String, path: Expr, env: EvalEnv, body: JsonElement? = null): JsonElement {
+		val creates = method.equals("POST", ignoreCase = true)
+		val reply = exchange(method, url(path, emptyMap(), env), body, env, creates)
+		return try {
+			parse(reply)
+		} catch (e: PluginDataException) {
+			throw if (creates) PluginUnsureException(e) else e
+		}
+	}
 
 	/* Every record of a list, following the plugin's paging when [Request.paged]. */
 	suspend fun list(req: Request, env: EvalEnv): List<JsonElement> {
@@ -126,7 +145,7 @@ class PluginClient(
 		return base + (if ('?' in base) "&" else "?") + params.joinToString("&") { (k, v) -> enc(k) + "=" + enc(v) }
 	}
 
-	private suspend fun exchange(method: String, url: String, body: JsonElement?, env: EvalEnv): HttpReply {
+	private suspend fun exchange(method: String, url: String, body: JsonElement?, env: EvalEnv, creates: Boolean = false): HttpReply {
 		val headers = LinkedHashMap<String, String>()
 		headers["Accept"] = "application/json"
 		for ((k, v) in plugin.http.headers)
@@ -141,9 +160,14 @@ class PluginClient(
 		var attempt = 0
 		while (true) {
 			attempt++
+			var sending = false
 			val reply = try {
-				transport.send(authorizer.authorize(plain))
+				val call = authorizer.authorize(plain)
+				sending = true
+				transport.send(call)
 			} catch (e: IOException) {
+				if (creates && sending && e !is NotSentException)
+					throw PluginUnsureException(e)
 				if (attempt >= attempts)
 					throw e
 				sleep(backoff(attempt, null))
@@ -152,6 +176,7 @@ class PluginClient(
 			when {
 				reply.status in 200..299 -> return reply
 				reply.status == 401 && !renewed && authorizer.refused() -> renewed = true
+				creates && reply.status in LOST -> throw PluginUnsureException(PluginHttpException(reply.status, reply.body, url))
 				reply.status in RETRY && attempt < attempts -> sleep(backoff(attempt, reply.header("Retry-After")))
 				else -> throw PluginHttpException(reply.status, reply.body, url)
 			}
@@ -171,6 +196,9 @@ class PluginClient(
 	companion object {
 		const val MAX_PAGES = 1000
 		private val RETRY = setOf(429, 502, 503, 504)
+
+		/* a gateway lost the answer: the service behind it may have done the work */
+		private val LOST = setOf(502, 504)
 
 		/* Retry-After in seconds (capped at a minute), else 1, 2, 4… s. */
 		fun backoff(attempt: Int, retryAfter: String?): Long =
