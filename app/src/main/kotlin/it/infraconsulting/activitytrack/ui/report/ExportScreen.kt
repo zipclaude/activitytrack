@@ -54,12 +54,12 @@ import it.infraconsulting.activitytrack.domain.interchange.FileFormat
 import it.infraconsulting.activitytrack.domain.interchange.GenericConnector
 import it.infraconsulting.activitytrack.ui.appViewModel
 import it.infraconsulting.activitytrack.ui.common.ChoiceField
+import it.infraconsulting.activitytrack.ui.common.DateField
 import it.infraconsulting.activitytrack.ui.common.ScreenScaffold
 import it.infraconsulting.activitytrack.ui.common.SectionHeader
 import it.infraconsulting.activitytrack.ui.common.SwitchRow
 import it.infraconsulting.activitytrack.ui.common.TextInput
 import it.infraconsulting.activitytrack.ui.common.parseDate
-import it.infraconsulting.activitytrack.ui.common.DateField
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -69,6 +69,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -101,6 +102,9 @@ class ExportViewModel(private val c: AppContainer) : ViewModel() {
 	fun reset() {
 		_state.value = ExchangeState.Idle
 	}
+
+	/* the share sheet was opened: not again when the screen is drawn anew or returned to */
+	fun shared() = _state.update { if (it is ExchangeState.Exported) it.copy(share = false) else it }
 
 	fun invalidRange() {
 		_state.value = ExchangeState.InvalidRange
@@ -270,7 +274,8 @@ fun ExportScreen(onBack: () -> Unit) {
 	/* the share sheet opens once per export */
 	LaunchedEffect(state) {
 		val s = state
-		if (s is ExchangeState.Exported && s.share)
+		if (s is ExchangeState.Exported && s.share) {
+			vm.shared()
 			context.startActivity(
 				Intent.createChooser(
 					Intent(Intent.ACTION_SEND).setType(s.mime).putExtra(Intent.EXTRA_STREAM, s.uri)
@@ -278,6 +283,7 @@ fun ExportScreen(onBack: () -> Unit) {
 					null,
 				),
 			)
+		}
 	}
 
 	ScreenScaffold(title = stringResource(R.string.export_title), onBack = onBack) { padding ->
