@@ -135,11 +135,11 @@ internal fun SegmentDialog(s: SegmentEntity, zone: ZoneId, vm: EntryViewModel, o
 			val a = parseHhMm(start)
 			val b = parseHhMm(end)
 			if (d == null || a == null || b == null)
-				vm.updateSegment(s.id, 1, 0, null, done = onClose)
+				vm.updateSegment(s, 1, 0, null, done = onClose)
 			else {
 				val (from, to) = editedRange(s.startUtcMs, endMs, d, a, b, zone)
 				vm.updateSegment(
-					s.id, from, to, if (s.kind == SegmentKind.TRAVEL) parseDecimal(km) else null,
+					s, from, to, if (s.kind == SegmentKind.TRAVEL) parseDecimal(km) else null,
 					if (s.kind == SegmentKind.PAUSE) note else null, onClose,
 				)
 			}
@@ -179,7 +179,7 @@ internal fun RunningSegmentDialog(s: SegmentEntity, zone: ZoneId, vm: EntryViewM
 			val a = parseHhMm(start)?.takeIf { it < 1440 }
 			/* a missing value is reported by the repository as an invalid segment */
 			val from = if (d == null || a == null) Long.MAX_VALUE - 1 else editedStart(s.startUtcMs, d, a, zone)
-			vm.moveRunningStart(s.id, from) {
+			vm.moveRunningStart(s, from) {
 				if (s.kind == SegmentKind.PAUSE) vm.setSegmentNote(s.id, note, onClose) else onClose()
 			}
 		},

@@ -9,13 +9,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
@@ -36,11 +36,11 @@ import it.infraconsulting.activitytrack.domain.start.ClientPicker
 import it.infraconsulting.activitytrack.domain.todo.TodoPlan
 import it.infraconsulting.activitytrack.domain.todo.alignedDue
 import it.infraconsulting.activitytrack.domain.todo.startsAfterDue
+import it.infraconsulting.activitytrack.ui.common.ChoiceField
 import it.infraconsulting.activitytrack.ui.common.DateField
 import it.infraconsulting.activitytrack.ui.common.DateTimeField
 import it.infraconsulting.activitytrack.ui.common.DictationInput
 import it.infraconsulting.activitytrack.ui.common.EditDialog
-import it.infraconsulting.activitytrack.ui.common.ChoiceField
 import it.infraconsulting.activitytrack.ui.common.Importance
 import it.infraconsulting.activitytrack.ui.common.LocalPolicy
 import it.infraconsulting.activitytrack.ui.common.PolicyField
@@ -60,8 +60,10 @@ import it.infraconsulting.activitytrack.ui.common.formatMin
 import it.infraconsulting.activitytrack.ui.common.lastPick
 import it.infraconsulting.activitytrack.ui.common.lastPickViewModel
 import it.infraconsulting.activitytrack.ui.common.parseDate
-import it.infraconsulting.activitytrack.ui.common.reasonText
 import it.infraconsulting.activitytrack.ui.common.parseHhMm
+import it.infraconsulting.activitytrack.ui.common.reasonText
+import it.infraconsulting.activitytrack.ui.entry.mergedTodo
+import it.infraconsulting.activitytrack.ui.entry.todoRequestOf
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -115,9 +117,9 @@ fun TodoDialog(initial: TimeEntryEntity? = null, onClose: () -> Unit) {
 	}
 	var addCompany by remember { mutableStateOf(false) }
 	var addClient by remember { mutableStateOf(false) }
-	/* without companies (policy, issue #48) a to-do belongs to none */
+	/* without companies (policy, issue #48) a new to-do belongs to none, an old one keeps its own */
 	val withCompanies = companiesShown()
-	val companyId = if (withCompanies) picked?.takeIf { id -> companies.isEmpty() || companies.any { it.id == id } } ?: companies.firstOrNull()?.id else null
+	val companyId = if (!withCompanies) initial?.companyId?.takeIf { !isNew } else picked?.takeIf { id -> companies.isEmpty() || companies.any { it.id == id } } ?: companies.firstOrNull()?.id
 	var planDay by remember { mutableStateOf(initial?.planEpochDay?.let { LocalDate.ofEpochDay(it).toString() }.orEmpty()) }
 	var planTime by remember { mutableStateOf(initial?.planStartMin?.let(::formatMin).orEmpty()) }
 	var planEnd by remember {
@@ -135,6 +137,8 @@ fun TodoDialog(initial: TimeEntryEntity? = null, onClose: () -> Unit) {
 	var segmentsDay by remember { mutableStateOf<LocalDate?>(null) }
 	var existingRefs by remember { mutableStateOf<List<it.infraconsulting.activitytrack.data.db.ExternalRefEntity>>(emptyList()) }
 	var loaded by remember { mutableStateOf(isNew) }
+	/* what the form gives untouched: Salva stores only what differs from it (FormMerge.kt) */
+	var opened by remember { mutableStateOf<TodoRequest?>(null) }
 	var saving by remember { mutableStateOf(false) }
 	LaunchedEffect(editId) {
 		if (editId == null)
@@ -149,6 +153,11 @@ fun TodoDialog(initial: TimeEntryEntity? = null, onClose: () -> Unit) {
 		}
 		existingRefs = c.entries.externalRefs(editId).first()
 		refs = existingRefs.joinToString("\n") { it.value }
+		opened = todoRequestOf(initial, emptyList()).copy(
+			durationMin = initial.planStartMin?.let { from -> initial.durationMin?.let { (from + it).coerceAtMost(1440) - from } },
+			priority = Priority.of(initial.priority).value, locality = initial.locality,
+			planned = segmentsDay?.let { d -> segments.map { it.toInput(d, zone) } }.orEmpty(),
+		)
 		loaded = true
 	}
 	var more by remember { mutableStateOf(notes.isNotBlank() || locality.isNotBlank()) }
@@ -170,13 +179,19 @@ fun TodoDialog(initial: TimeEntryEntity? = null, onClose: () -> Unit) {
 		saving = true
 		scope.launch {
 			try {
-				val id = c.entries.saveTodo(editId, req)
-				/* the references are rows: add the new ones, drop the removed */
+				val start = opened
+				val merged = if (editId == null || start == null) req else {
+					val now = c.entries.find(editId) ?: throw ValidationException(Reason.NOT_FOUND)
+					mergedTodo(start, req, todoRequestOf(now, c.entries.segments(editId).first()).copy(locality = now.locality), form?.defaults.orEmpty())
+				}
+				val id = c.entries.saveTodo(editId, merged)
+				/* the references are rows: add the new ones, drop the removed, leave those that came meanwhile */
 				val wanted = refLines(refs)
 				val have = if (editId == null) emptyList() else existingRefs
-				for (r in have.filter { it.value !in wanted })
+				val stored = if (editId == null) emptyList() else c.entries.externalRefs(id).first()
+				for (r in have.filter { h -> h.value !in wanted && stored.any { it.id == h.id } })
 					c.entries.removeExternalRef(id, r.id)
-				for (r in wanted.filter { w -> have.none { it.value == w } })
+				for (r in wanted.filter { w -> have.none { it.value == w } && stored.none { it.value == w } })
 					c.entries.addExternalRef(id, r)
 				last.remember(req.companyId, req.clientId)
 				onClose()
@@ -261,7 +276,7 @@ fun TodoDialog(initial: TimeEntryEntity? = null, onClose: () -> Unit) {
 				companyId = company, clientId = clientId, activity = title, notes = notes, roleId = initial?.roleId,
 				dueEpochDay = dd.getOrNull(), dueTimeMin = dt.getOrNull(),
 				planEpochDay = pd.getOrNull(), planStartMin = pt.getOrNull(), durationMin = dur.getOrNull(),
-				priority = priority.value, planned = segments.map { it.toInput(day, zone) }, pluginFields = form?.json,
+				priority = priority.value, planned = segments.map { it.toInput(day, zone) }, pluginFields = form?.let { it.json ?: "{}".takeIf { !isNew } },
 				locality = locality,
 			)
 			error = null

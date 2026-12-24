@@ -348,7 +348,14 @@ class PluginRow(
 	val value: JsonElement?,
 )
 
-class PluginForm(val name: String, val rows: List<PluginRow>, val json: String?, val set: (String, JsonElement?) -> Unit) {
+class PluginForm(
+	val name: String,
+	val rows: List<PluginRow>,
+	val json: String?,
+	/* the keys holding the descriptor's default, not a choice */
+	val defaults: Set<String>,
+	val set: (String, JsonElement?) -> Unit,
+) {
 	val hasRequired get() = rows.any { it.required }
 	val hasOptional get() = rows.any { !it.required }
 }
@@ -441,7 +448,7 @@ fun rememberPluginForm(companyId: Long?, clientId: Long?, initial: String?, acti
 	}
 	val json = if (saved.isEmpty()) null else JsonObject(saved).toString()
 	return PluginForm(
-		plugin.name, rows, json,
+		plugin.name, rows, json, fields.keys - values.keys,
 		set = { key, value ->
 			if (value == null || value is JsonNull) values.remove(key) else values[key] = value
 			/* a new parent choice clears the fields that hang on it */
