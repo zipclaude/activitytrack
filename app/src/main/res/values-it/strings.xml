@@ -872,4 +872,5 @@ Inviate: %5$d, aggiornate: %6$d, cancellate: %7$d</string>
   <string name="about_licences">Licenze</string>
   <string name="about_third_party">Componenti di altri autori</string>
   <string name="undo_failed">Non annullato: nel frattempo è cambiata.</string>
+  <string name="att_not_saved">Non salvato. Quello che hai acquisito è ancora qui: riprova, oppure scartalo.</string>
 </resources>

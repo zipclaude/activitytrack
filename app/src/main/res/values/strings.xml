@@ -883,4 +883,5 @@ Sent: %5$d, updated: %6$d, deleted: %7$d</string>
   <string name="about_licences">Licences</string>
   <string name="about_third_party">Components of other authors</string>
   <string name="undo_failed">Not undone: it changed in the meantime.</string>
+  <string name="att_not_saved">Not saved. What you captured is still here: try again, or discard it.</string>
 </resources>
