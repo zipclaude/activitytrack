@@ -180,11 +180,10 @@ fun TodoDialog(initial: TimeEntryEntity? = null, onClose: () -> Unit) {
 		scope.launch {
 			try {
 				val start = opened
-				val merged = if (editId == null || start == null) req else {
-					val now = c.entries.find(editId) ?: throw ValidationException(Reason.NOT_FOUND)
-					mergedTodo(start, req, todoRequestOf(now, c.entries.segments(editId).first()).copy(locality = now.locality), form?.defaults.orEmpty())
+				val id = if (editId == null || start == null) c.entries.saveTodo(editId, req)
+				else c.entries.edit(editId) { now, stored ->
+					c.entries.saveTodo(editId, mergedTodo(start, req, todoRequestOf(now, stored).copy(locality = now.locality), form?.defaults.orEmpty()))
 				}
-				val id = c.entries.saveTodo(editId, merged)
 				/* the references are rows: add the new ones, drop the removed, leave those that came meanwhile */
 				val wanted = refLines(refs)
 				val have = if (editId == null) emptyList() else existingRefs

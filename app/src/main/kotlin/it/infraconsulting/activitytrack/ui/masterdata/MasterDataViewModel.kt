@@ -52,23 +52,42 @@ class MasterDataViewModel(private val repo: MasterDataRepository, private val se
 	fun clientSites(clientId: Long) =
 		clientSiteFlows.getOrPut(clientId) { repo.clientSites(clientId).state(emptyList()) }
 
-	fun save(c: CompanyEntity, done: () -> Unit) = runOnce(done) { repo.saveCompany(c) }
+	/* a new record (id 0) as [typed]; an existing one: only what differs from the one [opened] (MasterMerge.kt) */
+	fun save(opened: CompanyEntity, typed: CompanyEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveCompany(typed) else repo.edit({ repo.company(typed.id) }) { repo.saveCompany(merged(opened, typed, it)) }
+	}
 	fun delete(c: CompanyEntity, done: () -> Unit) = run(done) { repo.deleteCompany(c) }
-	fun save(s: CompanySiteEntity, done: () -> Unit) = runOnce(done) { repo.saveCompanySite(s) }
+	fun save(opened: CompanySiteEntity, typed: CompanySiteEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveCompanySite(typed) else repo.edit({ repo.companySite(typed.id) }) { repo.saveCompanySite(merged(opened, typed, it)) }
+	}
 	fun delete(s: CompanySiteEntity, done: () -> Unit) = run(done) { repo.deleteCompanySite(s) }
-	fun save(c: ClientEntity, done: () -> Unit) = runOnce(done) { repo.saveClient(c) }
+	fun save(opened: ClientEntity, typed: ClientEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveClient(typed) else repo.edit({ repo.client(typed.id) }) { repo.saveClient(merged(opened, typed, it)) }
+	}
 	fun delete(c: ClientEntity, done: () -> Unit) = run(done) { repo.deleteClient(c) }
-	fun save(s: ClientSiteEntity, done: () -> Unit) = runOnce(done) { repo.saveClientSite(s) }
+	fun save(opened: ClientSiteEntity, typed: ClientSiteEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveClientSite(typed) else repo.edit({ repo.clientSite(typed.id) }) { repo.saveClientSite(merged(opened, typed, it)) }
+	}
 	fun delete(s: ClientSiteEntity, done: () -> Unit) = run(done) { repo.deleteClientSite(s) }
-	fun save(r: RoleEntity, done: () -> Unit) = runOnce(done) { repo.saveRole(r) }
+	fun save(opened: RoleEntity, typed: RoleEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveRole(typed) else repo.edit({ repo.role(typed.id) }) { repo.saveRole(merged(opened, typed, it)) }
+	}
 	fun delete(r: RoleEntity, done: () -> Unit) = run(done) { repo.deleteRole(r) }
-	fun save(t: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = runOnce(done) { repo.saveTag(t) }
+	fun save(opened: it.infraconsulting.activitytrack.data.db.TagEntity, typed: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveTag(typed) else repo.edit({ repo.tag(typed.id) }) { repo.saveTag(merged(opened, typed, it)) }
+	}
 	fun delete(t: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = run(done) { repo.deleteTag(t) }
-	fun save(p: ActivityPresetEntity, done: () -> Unit) = runOnce(done) { repo.savePreset(p) }
+	fun save(opened: ActivityPresetEntity, typed: ActivityPresetEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.savePreset(typed) else repo.edit({ repo.preset(typed.id) }) { repo.savePreset(merged(opened, typed, it)) }
+	}
 	fun delete(p: ActivityPresetEntity, done: () -> Unit) = run(done) { repo.deletePreset(p) }
-	fun save(p: PlaceEntity, done: () -> Unit) = runOnce(done) { repo.savePlace(p) }
+	fun save(opened: PlaceEntity, typed: PlaceEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.savePlace(typed) else repo.edit({ repo.place(typed.id) }) { repo.savePlace(merged(opened, typed, it)) }
+	}
 	fun delete(p: PlaceEntity, done: () -> Unit) = run(done) { repo.deletePlace(p) }
-	fun save(s: WorkScheduleEntity, done: () -> Unit) = runOnce(done) { repo.saveSchedule(s) }
+	fun save(opened: WorkScheduleEntity, typed: WorkScheduleEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveSchedule(typed) else repo.edit({ repo.schedule(typed.id) }) { repo.saveSchedule(merged(opened, typed, it)) }
+	}
 	fun delete(s: WorkScheduleEntity, done: () -> Unit) = run(done) { repo.deleteSchedule(s) }
 	fun setLunch(day: Int, start: Int, end: Int, done: () -> Unit) = run(done) { repo.setLunchBreak(day, start, end) }
 	fun clearLunch(day: Int, done: () -> Unit) = run(done) { repo.clearLunchBreak(day) }

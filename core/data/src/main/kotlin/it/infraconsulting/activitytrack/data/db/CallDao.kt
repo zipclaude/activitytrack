@@ -61,4 +61,7 @@ interface CallDao {
 
 	@Query("SELECT * FROM contact WHERE id = :id")
 	suspend fun contact(id: Long): ContactEntity?
+
+	@Query("SELECT number FROM contact_phone WHERE contact_id = :contactId")
+	suspend fun phonesOf(contactId: Long): List<String>
 }

@@ -11,6 +11,7 @@ import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import it.infraconsulting.activitytrack.data.geo.GeoHttpException
 import it.infraconsulting.activitytrack.ActivityTrackApp
 import it.infraconsulting.activitytrack.domain.geo.KmEstimate
 import java.io.IOException
@@ -114,11 +115,9 @@ class GeoEnrichWorker(context: Context, params: WorkerParameters) : CoroutineWor
 		/*
 		 * The service answered and will not answer otherwise: OSRM gives HTTP
 		 * 400 when it finds no route (a ferry, a point off its map). Too many
-		 * requests and a timeout are worth another try. The status is only in
-		 * the message of getJson (GeoServices).
+		 * requests and a timeout are worth another try.
 		 */
-		internal fun refused(e: IOException): Boolean =
-			Regex("HTTP (4\\d\\d) ").find(e.message.orEmpty())?.groupValues?.get(1)?.let { it != "408" && it != "429" && it != "401" && it != "403" } == true
+		internal fun refused(e: IOException): Boolean = e is GeoHttpException && e.status in 400..499 && e.status !in setOf(401, 403, 408, 429)
 
 		/* the one-off pass of the update is still due: the app asks for it when it starts */
 		fun kmAgainDue(context: Context) = !context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KM_AGAIN, false)

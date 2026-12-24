@@ -92,11 +92,16 @@ fun PluginFieldsSection(e: TimeEntryEntity, co: it.infraconsulting.activitytrack
 	val fields = fieldScope.fields
 
 	fun save(key: String, value: JsonElement?) {
-		val updated = HashMap(own)
-		if (value == null || value is JsonNull) updated.remove(key) else updated[key] = value
-		/* a new parent choice clears the fields that hang on it */
-		plugin.entryFields.filter { f -> f.parent?.toString() == "@field.$key" }.forEach { updated.remove(it.key) }
-		scope.launch { c.pluginData.setEntryFields(e.id, if (updated.isEmpty()) null else JsonObject(updated).toString()) }
+		scope.launch {
+			/* over the values stored now: a sync or a quick second tap may have changed another (issue #199) */
+			c.pluginData.editFields(e.id) { now ->
+				val updated = HashMap(PluginRoots.obj(now) ?: JsonObject(emptyMap()))
+				if (value == null || value is JsonNull) updated.remove(key) else updated[key] = value
+				/* a new parent choice clears the fields that hang on it */
+				plugin.entryFields.filter { f -> f.parent?.toString() == "@field.$key" }.forEach { updated.remove(it.key) }
+				if (updated.isEmpty()) null else JsonObject(updated).toString()
+			}
+		}
 	}
 
 	Column {

@@ -77,7 +77,7 @@ fun ConnectorSection(company: CompanyEntity, vm: MasterDataViewModel) {
 			ChoiceField(stringResource(R.string.connector_plugin), choices, selected) { id ->
 				if (id != selected) {
 					company.connectorId?.let { old -> app.oauth.logout(company.id, old) }
-					vm.save(company.copy(connectorId = id, connectorConfig = null)) { secrets.clear(company.id) }
+					vm.save(company, company.copy(connectorId = id, connectorConfig = null)) { secrets.clear(company.id) }
 				}
 			}
 			CompanyCalendarRow(company.id)
@@ -94,12 +94,13 @@ fun ConnectorSection(company: CompanyEntity, vm: MasterDataViewModel) {
 	}
 
 	if (editingCode) {
+		val opened = remember { company }
 		var code by remember { mutableStateOf(company.externalCode.orEmpty()) }
 		EditDialog(
 			title = stringResource(R.string.connector_external_code),
 			error = null,
 			onDismiss = { editingCode = false },
-			onConfirm = { vm.save(company.copy(externalCode = code.trim().ifEmpty { null })) { editingCode = false } },
+			onConfirm = { vm.save(opened, opened.copy(externalCode = code.trim().ifEmpty { null })) { editingCode = false } },
 		) { TextInput(stringResource(R.string.connector_external_code), code, { code = it }) }
 	}
 	editingField?.let { f ->
@@ -114,7 +115,7 @@ fun ConnectorSection(company: CompanyEntity, vm: MasterDataViewModel) {
 					editingField = null
 				} else {
 					val updated = JSONObject(config.toString()).put(f.key, value.trim())
-					vm.save(company.copy(connectorConfig = updated.toString())) { editingField = null }
+					vm.save(company, company.copy(connectorConfig = updated.toString())) { editingField = null }
 				}
 			},
 		) { TextInput(f.label, value, { value = it }) }
@@ -145,7 +146,7 @@ private fun PluginCard(company: CompanyEntity, plugin: Plugin, config: JSONObjec
 
 	fun save(key: String, value: Any?) {
 		val updated = JSONObject(config.toString()).apply { if (value == null) remove(key) else put(key, value) }
-		vm.save(company.copy(connectorConfig = updated.toString())) { tick++ }
+		vm.save(company, company.copy(connectorConfig = updated.toString())) { tick++ }
 	}
 
 	Column {

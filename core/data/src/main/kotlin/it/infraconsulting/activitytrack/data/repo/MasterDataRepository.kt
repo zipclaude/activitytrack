@@ -101,6 +101,20 @@ class MasterDataRepository(
 
 	suspend fun company(id: Long): CompanyEntity? = dao.company(id)
 	suspend fun client(id: Long): ClientEntity? = dao.client(id)
+	suspend fun companySite(id: Long): CompanySiteEntity? = dao.companySite(id)
+	suspend fun clientSite(id: Long): ClientSiteEntity? = dao.clientSite(id)
+	suspend fun place(id: Long): PlaceEntity? = dao.place(id)
+	suspend fun role(id: Long): RoleEntity? = dao.role(id)
+	suspend fun tag(id: Long): TagEntity? = dao.tag(id)
+	suspend fun preset(id: Long): ActivityPresetEntity? = dao.preset(id)
+	suspend fun schedule(id: Long): WorkScheduleEntity? = dao.schedule(id)
+
+	/*
+	 * A dialog saved over the record as it is now, which a sync may have
+	 * changed since it opened: [save] merges and saves in one transaction (issue #199).
+	 */
+	suspend fun <T : Any> edit(find: suspend () -> T?, save: suspend (T) -> Long): Long =
+		db.withTransaction { save(find() ?: throw ValidationException(Reason.NOT_FOUND)) }
 
 	fun companySites(companyId: Long) = dao.observeCompanySites(companyId)
 	fun clientSites(clientId: Long) = dao.observeClientSites(clientId)

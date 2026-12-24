@@ -208,6 +208,8 @@ class HomeListTest {
 		val e = running(null)
 		val s = listOf(seg(1, SegmentKind.WORK, t0, t0 + 3_600_000))
 		assertEquals(listOf(RunAction.Go(SegmentKind.TRAVEL), RunAction.Go(SegmentKind.WORK, resume = true), RunAction.Stop), runActions(e, s))
+		/* no travel by policy (features.travel): the card offers none, as the detail */
+		assertEquals(listOf(RunAction.Go(SegmentKind.WORK, resume = true), RunAction.Stop), runActions(e, s, travel = false))
 	}
 
 	@Test

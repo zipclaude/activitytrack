@@ -33,6 +33,7 @@ import it.infraconsulting.activitytrack.ui.common.SmallListRow
 import it.infraconsulting.activitytrack.ui.common.SectionHeader
 import it.infraconsulting.activitytrack.ui.common.TextInput
 import it.infraconsulting.activitytrack.ui.common.parseDecimal
+import it.infraconsulting.activitytrack.ui.masterdata.merged
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -40,9 +41,14 @@ class MaterialsViewModel(private val repo: MaterialRepository) : ActionViewModel
 	val catalogue = repo.materials.state(emptyList())
 	fun lines(entryId: Long) = repo.lines(entryId)
 
-	fun save(line: EntryMaterialEntity, done: () -> Unit) = runOnce(done) { repo.saveLine(line) }
+	/* new ones (id 0) as [typed]; the others: only what differs from the one [opened] (MasterMerge.kt) */
+	fun save(opened: EntryMaterialEntity, typed: EntryMaterialEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveLine(typed) else repo.edit({ repo.line(typed.id) }) { repo.saveLine(merged(opened, typed, it)) }
+	}
 	fun delete(line: EntryMaterialEntity, done: () -> Unit) = run(done) { repo.deleteLine(line.id) }
-	fun saveMaterial(m: MaterialEntity, done: () -> Unit) = runOnce(done) { repo.saveMaterial(m) }
+	fun saveMaterial(opened: MaterialEntity, typed: MaterialEntity, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) repo.saveMaterial(typed) else repo.edit({ repo.material(typed.id) }) { repo.saveMaterial(merged(opened, typed, it)) }
+	}
 	fun deleteMaterial(m: MaterialEntity, done: () -> Unit) = run(done) { repo.deleteMaterial(m.id) }
 	fun invalid(r: Reason) = fail(r)
 }
@@ -140,7 +146,7 @@ private fun MaterialLineDialog(initial: EntryMaterialEntity, vm: MaterialsViewMo
 				vm.invalid(Reason.INVALID_AMOUNT)
 				return@EditDialog
 			}
-			vm.save(initial.copy(materialId = materialId, description = description, quantity = q, unit = unit, unitCostCents = c.getOrNull()), onClose)
+			vm.save(initial, initial.copy(materialId = materialId, description = description, quantity = q, unit = unit, unitCostCents = c.getOrNull()), onClose)
 		},
 		onDelete = if (initial.id != 0L) ({ vm.delete(initial, onClose) }) else null,
 	) {

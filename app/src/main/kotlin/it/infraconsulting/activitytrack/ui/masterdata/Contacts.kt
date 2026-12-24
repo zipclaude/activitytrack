@@ -50,7 +50,11 @@ import java.util.Date
 class ContactsViewModel(private val calls: CallRepository) : ActionViewModel() {
 	val contacts = calls.contacts.state(emptyList())
 
-	fun save(c: ContactEntity, numbers: List<String>, done: () -> Unit) = runOnce(done) { calls.saveContact(c, numbers) }
+	/* a new contact (id 0) as [typed]; an existing one: only what differs from the one [opened] with its numbers [had] (MasterMerge.kt) */
+	fun save(opened: ContactEntity, had: List<String>, typed: ContactEntity, numbers: List<String>, done: () -> Unit) = runOnce(done) {
+		if (typed.id == 0L) calls.saveContact(typed, numbers)
+		else calls.editContact(typed.id) { now, phones -> calls.saveContact(merged(opened, typed, now), mergedNumbers(had, numbers, phones)) }
+	}
 	fun delete(c: ContactEntity, done: () -> Unit) = run(done) { calls.deleteContact(c) }
 	fun callsOf(clientId: Long) = calls.callsOf(clientId)
 }
@@ -120,7 +124,7 @@ fun ContactsScreen(onBack: () -> Unit) {
 		val delete = if (c.id != 0L) confirmDelete(c.name) { vm.delete(c) { editing = null } } else null
 		EditDialog(
 			stringResource(R.string.contact_edit), error, { editing = null },
-			{ vm.save(c.copy(name = name, clientId = clientId, email = email), phones.lines()) { editing = null; last.remember(clients.firstOrNull { it.id == clientId }?.companyId, clientId) } }, delete,
+			{ vm.save(c, numbers, c.copy(name = name, clientId = clientId, email = email), phones.lines()) { editing = null; last.remember(clients.firstOrNull { it.id == clientId }?.companyId, clientId) } }, delete,
 		) {
 			TextInput(stringResource(R.string.field_name), name, { name = it }, importance = Importance.REQUIRED)
 			/* the client may not exist yet, e.g. a number imported from the phone book (issue #37) */

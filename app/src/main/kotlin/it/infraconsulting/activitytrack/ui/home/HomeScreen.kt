@@ -64,6 +64,7 @@ import it.infraconsulting.activitytrack.domain.policy.Feature
 import it.infraconsulting.activitytrack.domain.settings.GestureSettings
 import it.infraconsulting.activitytrack.ui.LocalCompact
 import it.infraconsulting.activitytrack.ui.appViewModel
+import it.infraconsulting.activitytrack.ui.common.enabled
 import it.infraconsulting.activitytrack.ui.common.Banded
 import it.infraconsulting.activitytrack.ui.common.CommandIconButton
 import it.infraconsulting.activitytrack.ui.common.EmptyText
@@ -600,7 +601,7 @@ private fun SmallRunningCard(card: EntryCard, now: Long, onSelect: () -> Unit, o
 						}
 					}
 					/* the first of pause and resume: the step this card is waiting for */
-					runActions(e, card.segments).firstOrNull { it is RunAction.Pause || (it is RunAction.Go && it.resume) }?.let { a ->
+					runActions(e, card.segments, enabled(Feature.TRAVEL)).firstOrNull { it is RunAction.Pause || (it is RunAction.Go && it.resume) }?.let { a ->
 						CommandIconButton(a.style(), stringResource(a.label()), { onAction(a) }, button)
 					}
 				}
@@ -651,7 +652,7 @@ private fun RunningCard(card: EntryCard, now: Long, run: (TimeEntryEntity, RunAc
 					verticalArrangement = Arrangement.spacedBy(8.dp),
 					itemVerticalAlignment = Alignment.CenterVertically,
 				) {
-					for (a in runActions(e, card.segments)) {
+					for (a in runActions(e, card.segments, enabled(Feature.TRAVEL))) {
 						val label = stringResource(a.label())
 						/* the label under each button */
 						LabeledCommand(label) {

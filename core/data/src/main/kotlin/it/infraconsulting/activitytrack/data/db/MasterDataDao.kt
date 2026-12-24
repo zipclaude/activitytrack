@@ -62,6 +62,9 @@ interface MasterDataDao {
 	@Query("SELECT * FROM company_site")
 	suspend fun allCompanySites(): List<CompanySiteEntity>
 
+	@Query("SELECT * FROM company_site WHERE id = :id")
+	suspend fun companySite(id: Long): CompanySiteEntity?
+
 	@Insert
 	suspend fun insertCompanySite(s: CompanySiteEntity): Long
 
@@ -97,6 +100,9 @@ interface MasterDataDao {
 	@Query("SELECT * FROM client_site")
 	suspend fun allClientSites(): List<ClientSiteEntity>
 
+	@Query("SELECT * FROM client_site WHERE id = :id")
+	suspend fun clientSite(id: Long): ClientSiteEntity?
+
 	@Insert
 	suspend fun insertClientSite(s: ClientSiteEntity): Long
 
@@ -113,6 +119,9 @@ interface MasterDataDao {
 	@Query("SELECT * FROM place")
 	suspend fun allPlaces(): List<PlaceEntity>
 
+	@Query("SELECT * FROM place WHERE id = :id")
+	suspend fun place(id: Long): PlaceEntity?
+
 	@Insert
 	suspend fun insertPlace(p: PlaceEntity): Long
 
@@ -125,6 +134,9 @@ interface MasterDataDao {
 	/* roles */
 	@Query("SELECT * FROM role ORDER BY archived, name COLLATE NOCASE")
 	fun observeRoles(): Flow<List<RoleEntity>>
+
+	@Query("SELECT * FROM role WHERE id = :id")
+	suspend fun role(id: Long): RoleEntity?
 
 	@Insert
 	suspend fun insertRole(r: RoleEntity): Long
@@ -144,6 +156,9 @@ interface MasterDataDao {
 
 	@Query("SELECT * FROM tag WHERE name = :name")
 	suspend fun tagByName(name: String): TagEntity?
+
+	@Query("SELECT * FROM tag WHERE id = :id")
+	suspend fun tag(id: Long): TagEntity?
 
 	@Insert
 	suspend fun insertTag(t: TagEntity): Long
@@ -165,6 +180,9 @@ interface MasterDataDao {
 	@Query("SELECT * FROM activity_preset ORDER BY text COLLATE NOCASE")
 	fun observePresets(): Flow<List<ActivityPresetEntity>>
 
+	@Query("SELECT * FROM activity_preset WHERE id = :id")
+	suspend fun preset(id: Long): ActivityPresetEntity?
+
 	@Insert
 	suspend fun insertPreset(p: ActivityPresetEntity): Long
 
@@ -180,6 +198,9 @@ interface MasterDataDao {
 
 	@Query("SELECT * FROM work_schedule WHERE day_of_week = :dayOfWeek")
 	suspend fun scheduleOf(dayOfWeek: Int): List<WorkScheduleEntity>
+
+	@Query("SELECT * FROM work_schedule WHERE id = :id")
+	suspend fun schedule(id: Long): WorkScheduleEntity?
 
 	@Insert
 	suspend fun insertSchedule(s: WorkScheduleEntity): Long

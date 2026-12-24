@@ -76,7 +76,7 @@ fun MaterialsScreen(onBack: () -> Unit) {
 				if (c.isFailure)
 					vm.invalid(Reason.INVALID_AMOUNT)
 				else
-					vm.saveMaterial(m.copy(name = name, unit = unit, unitCostCents = c.getOrNull(), companyId = companyId, archived = archived)) { editing = null }
+					vm.saveMaterial(m, m.copy(name = name, unit = unit, unitCostCents = c.getOrNull(), companyId = companyId, archived = archived)) { editing = null }
 			},
 			delete,
 		) {

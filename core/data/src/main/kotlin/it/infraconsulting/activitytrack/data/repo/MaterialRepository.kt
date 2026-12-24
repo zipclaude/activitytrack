@@ -2,6 +2,7 @@
 /* SPDX-FileCopyrightText: 2026 Flavio Visentin <flavio-activitytrack@infraconsulting.it> */
 package it.infraconsulting.activitytrack.data.repo
 
+import androidx.room.withTransaction
 import it.infraconsulting.activitytrack.data.db.ActivityTrackDatabase
 import it.infraconsulting.activitytrack.data.db.EntryMaterialEntity
 import it.infraconsulting.activitytrack.data.db.MaterialEntity
@@ -17,6 +18,16 @@ class MaterialRepository(private val db: ActivityTrackDatabase, private val cloc
 	fun lines(entryId: Long) = dao.observeLines(entryId)
 
 	suspend fun linesOf(entryIds: List<Long>): List<EntryMaterialEntity> = if (entryIds.isEmpty()) emptyList() else dao.linesOf(entryIds)
+
+	suspend fun material(id: Long): MaterialEntity? = dao.material(id)
+	suspend fun line(id: Long): EntryMaterialEntity? = dao.line(id)
+
+	/*
+	 * A dialog saved over the record as it is now, which a sync may have
+	 * changed since it opened: [save] merges and saves in one transaction (issue #199).
+	 */
+	suspend fun <T : Any> edit(find: suspend () -> T?, save: suspend (T) -> Long): Long =
+		db.withTransaction { save(find() ?: throw ValidationException(Reason.NOT_FOUND)) }
 
 	/* description required; unit cost not negative */
 	suspend fun saveMaterial(m: MaterialEntity): Long {

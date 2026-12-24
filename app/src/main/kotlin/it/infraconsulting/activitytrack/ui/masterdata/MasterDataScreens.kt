@@ -226,7 +226,7 @@ fun CompanyScreen(id: Long, onBack: () -> Unit) {
 		LazyColumn(modifier = Modifier.fillMaxSize().padding(padding)) {
 			company?.let { c ->
 				item { SectionHeader(stringResource(R.string.sec_color)) }
-				item { ColorPalette(c.color) { color -> guard(c.central) { vm.save(c.copy(color = color)) {} } } }
+				item { ColorPalette(c.color) { color -> guard(c.central) { vm.save(c, c.copy(color = color)) {} } } }
 			}
 			company?.let { c -> item { ConnectorSection(c, vm) } }
 			item {
@@ -247,11 +247,13 @@ fun CompanyScreen(id: Long, onBack: () -> Unit) {
 	}
 
 	if (editing && company != null) {
+		/* as the dialog shows it: the one stored may change while it is open */
+		val opened = remember { company }
 		val delete = confirmDelete(company.name) { vm.delete(company) { editing = false; onBack() } }
 		NameDialog(
 			stringResource(R.string.company_edit), company.name, company.archived, error,
 			{ editing = false }, delete,
-		) { n, a -> vm.save(company.copy(name = n, archived = a)) { editing = false } }
+		) { n, a -> vm.save(opened, opened.copy(name = n, archived = a)) { editing = false } }
 	}
 	site?.let { s ->
 		val delete = if (s.id != 0L) confirmDelete(s.label) { vm.delete(s) { site = null } } else null
@@ -262,7 +264,7 @@ fun CompanyScreen(id: Long, onBack: () -> Unit) {
 			onDismiss = { site = null },
 			onDelete = delete,
 		) { f ->
-			vm.save(s.copy(label = f.label, lat = f.lat, lon = f.lon, radiusM = f.radiusM, address = f.address)) { site = null }
+			vm.save(s, s.copy(label = f.label, lat = f.lat, lon = f.lon, radiusM = f.radiusM, address = f.address)) { site = null }
 		}
 	}
 }
@@ -274,15 +276,16 @@ private fun ClientDialog(
 	error: Reason?,
 	onDismiss: () -> Unit,
 	onDelete: (() -> Unit)?,
-	onSave: (ClientEntity) -> Unit,
+	onSave: (opened: ClientEntity, typed: ClientEntity) -> Unit,
 ) {
+	val opened = remember { initial }
 	var name by remember { mutableStateOf(initial.name) }
 	var companyId by remember { mutableStateOf(initial.companyId) }
 	var archived by remember { mutableStateOf(initial.archived) }
 	var addCompany by remember { mutableStateOf(false) }
 	EditDialog(
 		stringResource(R.string.client_edit), error, onDismiss,
-		{ onSave(initial.copy(name = name, companyId = companyId, archived = archived)) }, onDelete,
+		{ onSave(opened, opened.copy(name = name, companyId = companyId, archived = archived)) }, onDelete,
 	) {
 		TextInput(stringResource(R.string.field_name), name, { name = it })
 		if (companiesShown())
@@ -371,7 +374,7 @@ fun ClientScreen(id: Long, onBack: () -> Unit) {
 			}
 			client?.let { c ->
 				item { SectionHeader(stringResource(R.string.sec_color)) }
-				item { ColorPalette(c.color) { color -> guard(c.central) { vm.save(c.copy(color = color)) {} } } }
+				item { ColorPalette(c.color) { color -> guard(c.central) { vm.save(c, c.copy(color = color)) {} } } }
 			}
 			item {
 				Row {
@@ -396,7 +399,7 @@ fun ClientScreen(id: Long, onBack: () -> Unit) {
 		val delete = confirmDelete(client.name) { vm.delete(client) { editing = false; onBack() } }
 		/* archived companies stay selectable only if already assigned */
 		val choices = companies.filter { !it.archived || it.id == client.companyId }
-		ClientDialog(client, choices, error, { editing = false }, delete) { vm.save(it) { editing = false } }
+		ClientDialog(client, choices, error, { editing = false }, delete) { opened, typed -> vm.save(opened, typed) { editing = false } }
 	}
 	site?.let { s ->
 		val delete = if (s.id != 0L) confirmDelete(s.label) { vm.delete(s) { site = null } } else null
@@ -407,7 +410,7 @@ fun ClientScreen(id: Long, onBack: () -> Unit) {
 			onDismiss = { site = null },
 			onDelete = delete,
 		) { f ->
-			vm.save(s.copy(label = f.label, lat = f.lat, lon = f.lon, radiusM = f.radiusM, address = f.address)) { site = null }
+			vm.save(s, s.copy(label = f.label, lat = f.lat, lon = f.lon, radiusM = f.radiusM, address = f.address)) { site = null }
 		}
 	}
 }
@@ -443,7 +446,7 @@ fun RolesScreen(onBack: () -> Unit) {
 	editing?.takeIf { it.id != 0L }?.let { r ->
 		val delete = confirmDelete(r.name) { vm.delete(r) { editing = null } }
 		NameDialog(stringResource(R.string.role_edit), r.name, r.archived, error, { editing = null }, delete) { n, a ->
-			vm.save(r.copy(name = n, archived = a)) { editing = null }
+			vm.save(r, r.copy(name = n, archived = a)) { editing = null }
 		}
 	}
 }
@@ -475,7 +478,7 @@ fun TagsScreen(onBack: () -> Unit) {
 	editing?.let { t ->
 		val delete = if (t.id == 0L) null else confirmDelete("#${t.name}") { vm.delete(t) { editing = null } }
 		it.infraconsulting.activitytrack.ui.common.TagDialog(stringResource(R.string.tag_edit), t.name, t.color, t.archived, error, { editing = null }, delete) { n, c, a ->
-			vm.save(t.copy(name = n, color = c, archived = a)) { editing = null }
+			vm.save(t, t.copy(name = n, color = c, archived = a)) { editing = null }
 		}
 	}
 }
@@ -524,7 +527,7 @@ fun PresetsScreen(onBack: () -> Unit) {
 		val delete = if (p.id != 0L) confirmDelete(p.text) { vm.delete(p) { editing = null } } else null
 		EditDialog(
 			stringResource(R.string.preset_edit), error, { editing = null },
-			{ vm.save(p.copy(text = text, defaultRoleId = roleId, companyId = companyId)) { editing = null } },
+			{ vm.save(p, p.copy(text = text, defaultRoleId = roleId, companyId = companyId)) { editing = null } },
 			delete,
 		) {
 			TextInput(stringResource(R.string.field_text), text, { text = it }, singleLine = false)
@@ -599,7 +602,7 @@ fun PlacesScreen(onBack: () -> Unit) {
 			onDismiss = { editing = null },
 			onDelete = delete,
 		) { f ->
-			vm.save(p.copy(kind = kind, label = f.label, lat = f.lat, lon = f.lon, radiusM = f.radiusM)) { editing = null }
+			vm.save(p, p.copy(kind = kind, label = f.label, lat = f.lat, lon = f.lon, radiusM = f.radiusM)) { editing = null }
 		}
 	}
 }
@@ -683,7 +686,7 @@ fun ScheduleScreen(onBack: () -> Unit) {
 				val s = parseHhMm(start) ?: -1
 				val t = parseHhMm(end) ?: -1
 				when (e) {
-					is TimeEdit.Work -> vm.save(e.row.copy(startMin = s, endMin = t), close)
+					is TimeEdit.Work -> vm.save(e.row, e.row.copy(startMin = s, endMin = t), close)
 					is TimeEdit.Lunch -> vm.setLunch(e.day, s, t, close)
 				}
 			},

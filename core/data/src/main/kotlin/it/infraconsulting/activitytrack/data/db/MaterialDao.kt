@@ -14,6 +14,9 @@ interface MaterialDao {
 	@Query("SELECT * FROM material ORDER BY archived, name COLLATE NOCASE")
 	fun observeMaterials(): Flow<List<MaterialEntity>>
 
+	@Query("SELECT * FROM material WHERE id = :id")
+	suspend fun material(id: Long): MaterialEntity?
+
 	@Insert
 	suspend fun insertMaterial(m: MaterialEntity): Long
 
@@ -28,6 +31,9 @@ interface MaterialDao {
 
 	@Query("SELECT * FROM entry_material WHERE entry_id IN (:entryIds) ORDER BY entry_id, created_utc_ms, id")
 	suspend fun linesOf(entryIds: List<Long>): List<EntryMaterialEntity>
+
+	@Query("SELECT * FROM entry_material WHERE id = :id")
+	suspend fun line(id: Long): EntryMaterialEntity?
 
 	@Insert
 	suspend fun insertLine(l: EntryMaterialEntity): Long

@@ -27,7 +27,7 @@ internal fun <T> changed(opened: T, typed: T, now: T): T = if (typed == opened) 
 
 private fun text(s: String?): String = s?.trim().orEmpty()
 
-private fun changedText(opened: String?, typed: String?, now: String?): String? = if (text(typed) == text(opened)) now else typed
+internal fun changedText(opened: String?, typed: String?, now: String?): String? = if (text(typed) == text(opened)) now else typed
 
 /*
  * The descriptive fields of the detail. [proposed] is the place the form

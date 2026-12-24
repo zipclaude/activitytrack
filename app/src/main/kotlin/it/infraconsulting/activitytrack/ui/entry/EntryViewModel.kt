@@ -111,42 +111,44 @@ class EntryViewModel(
 		),
 	) != null
 
-	private suspend fun stored(): TimeEntryEntity = entries.find(entryId) ?: throw ValidationException(Reason.NOT_FOUND)
-
 	/*
 	 * Salva stores the fields changed since the form [opened], over what the
 	 * activity holds now (FormMerge.kt): a sync or a command may have changed it.
 	 */
 	fun save(opened: TimeEntryEntity, d: EntryDetails, done: () -> Unit) = run(done) {
-		val merged = mergedDetails(opened, d, stored(), proposedLocality.value)
-		if (missingRequired(merged))
-			throw ValidationException(Reason.POLICY_REQUIRED)
-		entries.updateDetails(entryId, merged)
+		entries.edit(entryId) { now, _ ->
+			val merged = mergedDetails(opened, d, now, proposedLocality.value)
+			if (missingRequired(merged))
+				throw ValidationException(Reason.POLICY_REQUIRED)
+			entries.updateDetails(entryId, merged)
+		}
 	}
 
 	/* a TODO activity: the to-do fields and its planned segments as they are, then the rest of the details */
 	fun saveTodo(opened: TimeEntryEntity, d: EntryDetails, t: TodoFields, done: () -> Unit) = run(done) {
-		val e = stored()
-		val merged = mergedDetails(opened, d, e, proposedLocality.value)
-		if (missingRequired(merged))
-			throw ValidationException(Reason.POLICY_REQUIRED)
-		val f = mergedTodoFields(opened.todoFields(), t, e.todoFields())
-		entries.saveTodo(entryId, todoRequestOf(e, entries.segments(entryId).first()).copy(
-			companyId = merged.companyId, clientId = merged.clientId, activity = merged.activity, notes = merged.notes, roleId = merged.roleId,
-			planEpochDay = f.planEpochDay, planStartMin = f.planStartMin, durationMin = f.durationMin,
-			dueEpochDay = f.dueEpochDay, dueTimeMin = f.dueTimeMin, priority = f.priority,
-		))
-		entries.updateDetails(entryId, merged)
+		entries.edit(entryId) { e, segments ->
+			val merged = mergedDetails(opened, d, e, proposedLocality.value)
+			if (missingRequired(merged))
+				throw ValidationException(Reason.POLICY_REQUIRED)
+			val f = mergedTodoFields(opened.todoFields(), t, e.todoFields())
+			entries.saveTodo(entryId, todoRequestOf(e, segments).copy(
+				companyId = merged.companyId, clientId = merged.clientId, activity = merged.activity, notes = merged.notes, roleId = merged.roleId,
+				planEpochDay = f.planEpochDay, planStartMin = f.planStartMin, durationMin = f.durationMin,
+				dueEpochDay = f.dueEpochDay, dueTimeMin = f.dueTimeMin, priority = f.priority,
+			))
+			entries.updateDetails(entryId, merged)
+		}
 	}
 
 	/* an absence: company (null = every company), kind, notes; its days are its segments */
 	fun saveAbsence(opened: TimeEntryEntity, companyId: Long?, kind: AbsenceKind, notes: String, done: () -> Unit) = run(done) {
-		val e = stored()
-		entries.updateAbsence(
-			entryId, changed(opened.companyId, companyId, e.companyId),
-			changed(opened.absenceKind ?: AbsenceKind.ABSENCE, kind, e.absenceKind ?: AbsenceKind.ABSENCE),
-			changed(opened.notes.orEmpty(), notes, e.notes.orEmpty()),
-		)
+		entries.edit(entryId) { e, _ ->
+			entries.updateAbsence(
+				entryId, changed(opened.companyId, companyId, e.companyId),
+				changed(opened.absenceKind ?: AbsenceKind.ABSENCE, kind, e.absenceKind ?: AbsenceKind.ABSENCE),
+				changed(opened.notes.orEmpty(), notes, e.notes.orEmpty()),
+			)
+		}
 	}
 
 	/* ------------------------------------------------------------ commands (3) */
@@ -309,8 +311,10 @@ class EntryViewModel(
 		val e = entry.value
 		if (e != null && e.status == ActivityStatus.TODO && e.kind == ActivityKind.ACTIVITY)
 			runOnce(done) {
-				val request = todoRequestOf(stored(), entries.segments(entryId).first())
-				entries.saveTodo(entryId, request.copy(planned = request.planned + SegmentInput(kind, startMs, endMs, km)))
+				entries.edit(entryId) { now, segments ->
+					val request = todoRequestOf(now, segments)
+					entries.saveTodo(entryId, request.copy(planned = request.planned + SegmentInput(kind, startMs, endMs, km)))
+				}
 			}
 		else
 			saveOrAsk(null, startMs, endMs, done) { resolve -> entries.addManualSegment(entryId, kind, startMs, endMs, km, resolve) }
@@ -329,7 +333,9 @@ class EntryViewModel(
 		val start = changed(opened.startUtcMs, startMs, s.startUtcMs)
 		val end = changed(opened.endUtcMs, endMs, s.endUtcMs) ?: endMs
 		saveOrAsk(s.id, start, end, done) { resolve ->
-			entries.updateSegment(s.id, start, end, changed(opened.kmDeclared, km, s.kmDeclared), resolve)
+			/* the overlap may have been asked about meanwhile */
+			val now = segment(s.id)
+			entries.updateSegment(s.id, start, end, changed(opened.kmDeclared, km, now.kmDeclared), resolve)
 			if (note != null && note != opened.note.orEmpty())
 				entries.setSegmentNote(s.id, note)
 		}

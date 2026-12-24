@@ -18,6 +18,10 @@ class CallRepository(private val db: ActivityTrackDatabase) {
 	val contacts = dao.observeContacts()
 	fun callsOf(clientId: Long) = dao.observeCallsOf(clientId)
 
+	/* A contact's dialog saved over the contact and the numbers stored now (issue #199). */
+	suspend fun editContact(id: Long, save: suspend (ContactEntity, List<String>) -> Long): Long =
+		db.withTransaction { save(dao.contact(id) ?: throw ValidationException(Reason.NOT_FOUND), dao.phonesOf(id)) }
+
 	/* name required; numbers optional (issue #44), stored normalised; e-mail optional */
 	suspend fun saveContact(c: ContactEntity, numbers: List<String>): Long = db.withTransaction {
 		val name = c.name.trim().ifEmpty { throw ValidationException(Reason.BLANK_NAME) }
