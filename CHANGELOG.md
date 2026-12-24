@@ -5,9 +5,9 @@ features. Bug fixes are not listed one by one (one line per release); security f
 under "Security", with their reference. The details are in `git log` and in the issues.
 Newest release first.
 
-## 1.0.0 (pre-release: 1.0.0-alfa-1, 1.0.0-alfa-2, 1.0.0-beta-1, 1.0.0-beta-2, 1.0.0-beta-3, 1.0.0-rc-1)
+## 1.0.0 (pre-release: 1.0.0-alfa-1, 1.0.0-alfa-2, 1.0.0-beta-1, 1.0.0-beta-2, 1.0.0-beta-3, 1.0.0-rc-1, 1.0.0-rc-2)
 
-Not released yet: the pre-releases alfa-1, alfa-2, beta-1, beta-2, beta-3 and rc-1 are out, and this list is cumulative
+Not released yet: the pre-releases alfa-1, alfa-2, beta-1, beta-2, beta-3, rc-1 and rc-2 are out, and this list is cumulative
 until the release (details in docs/ACTIVITY-MODEL.md).
 
 ### Compatibility
@@ -66,6 +66,14 @@ until the release (details in docs/ACTIVITY-MODEL.md).
 - Choosing a company with a single client (not archived) on the start screen, in the to-do dialog or in the activity's detail fills the empty client field with it (#182).
 - The time grid (to-do plan, absence, segments) scrolls through the 24 hours by dragging the hour labels, besides the Prima/Dopo arrows (#181).
 - Lavoro is right of Viaggio wherever the two show side by side (Home, start screen, the running activity's buttons, notification, widget, the reopen question): the button used most under the right thumb (#180).
+- Sync: master data deleted elsewhere while activities here use it stays, archived, instead of stopping the sync; a record that cannot be sent or stored does not stop the others; a sync that fails says why in Settings → Sincronizzazione.
+- Sync: after a restore of the server's database the phone sends it again what it lacks; pairing again with the same server and user keeps the changes not sent yet; a to-do given to someone else after it was started here stays as a new activity.
+- Sync: two devices at work on the same activity are put together: a closing wins, and the activity is to check.
+- Saving a form writes only the fields that were changed: the rest keeps the values stored meanwhile.
+- "Annulla" takes back only its own change, and says so when the activity changed meanwhile.
+- A start never deletes a segment already begun: it ends now. Planned segments move with the plan.
+- A photo, voice note or receipt the data folder refuses can be tried again or discarded.
+- Plugins: a creation whose answer is lost is not sent again by itself; an activity refused does not stop the others.
 
 Various bug fixes.
 
