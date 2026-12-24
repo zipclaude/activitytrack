@@ -173,7 +173,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 	 * the older ones are suspended, as when a second one starts here.
 	 */
 	private suspend fun concurrent(app: ActivityTrackApp) {
-		if (app.container.policies.current.value.enabled(Feature.CONCURRENT_ENTRIES)) return
+		if (app.container.policies.loaded().enabled(Feature.CONCURRENT_ENTRIES)) return
 		val active = app.container.entries.openEntries.first().filter { it.isActive() }
 		if (active.size < 2) return
 		/* one that cannot be suspended stays running: the sync and the policy go on */

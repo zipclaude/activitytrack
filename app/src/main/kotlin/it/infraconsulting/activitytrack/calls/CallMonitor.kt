@@ -91,6 +91,9 @@ object CallMonitor {
 	suspend fun process(app: ActivityTrackApp) {
 		val c = app.container
 		val s = c.settings.current()
+		/* the receiver may have seen the placeholder of a process just started (issue #199) */
+		if (!c.policies.loaded().enabled(it.infraconsulting.activitytrack.domain.policy.Feature.CALLS))
+			return
 		if (!(s.callsIncoming || s.callsOutgoing) || !permitted(app))
 			return
 		val call = lastCall(app) ?: return

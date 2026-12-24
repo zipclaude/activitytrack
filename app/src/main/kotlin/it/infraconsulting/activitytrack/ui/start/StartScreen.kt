@@ -113,6 +113,8 @@ fun StartScreen(
 	val editableTimes by vm.editableTimes.collectAsState()
 	val none = stringResource(R.string.field_none)
 	val policy = LocalPolicy.current
+	/* the client field hidden or off by policy: work starts without one, there is no way to choose it (issue #199) */
+	val noClient = policy.field(Field.CLIENT).let { !it.visible || !it.enabled }
 	var addCompany by remember { mutableStateOf(false) }
 	var addClient by remember { mutableStateOf(false) }
 	var addRole by remember { mutableStateOf(false) }
@@ -249,7 +251,7 @@ fun StartScreen(
 				/* the one button of a past activity */
 				Button(
 					onClick = { vm.savePast(onBack) },
-					enabled = f.ready && f.hasClient && f.segments.isNotEmpty() && pending.isEmpty(),
+					enabled = f.ready && (f.hasClient || noClient) && f.segments.isNotEmpty() && pending.isEmpty(),
 					modifier = Modifier.fillMaxWidth().padding(16.dp).height(56.dp),
 				) { Text(stringResource(R.string.action_save), style = MaterialTheme.typography.titleMedium) }
 			else
@@ -259,7 +261,7 @@ fun StartScreen(
 						StartButton(R.string.cmd_travel, DisplayState.TRAVEL, f.ready && pending.isEmpty(), Modifier.weight(1f)) {
 							vm.requestStart(SegmentKind.TRAVEL, onBack)
 						}
-					StartButton(R.string.cmd_work, DisplayState.WORK, f.ready && f.hasClient && pending.isEmpty(), Modifier.weight(1f)) {
+					StartButton(R.string.cmd_work, DisplayState.WORK, f.ready && (f.hasClient || noClient) && pending.isEmpty(), Modifier.weight(1f)) {
 						vm.requestStart(SegmentKind.WORK, onBack)
 					}
 				}
