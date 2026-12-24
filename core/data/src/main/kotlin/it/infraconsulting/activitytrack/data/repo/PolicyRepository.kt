@@ -42,6 +42,14 @@ class PolicyRepository(private val db: ActivityTrackDatabase, private val clock:
 	 */
 	suspend fun now(): Policy = dao.inForce()?.text?.let(::parsed) ?: Policy.NONE
 
+	/*
+	 * [current], read from the database while it is still the app as shipped
+	 * (issue #199): for what must hold from the first moment of a cold
+	 * start. A plain query: safe inside a transaction, where waiting for
+	 * the first value of a flow could wait for that transaction to end.
+	 */
+	suspend fun loaded(): Policy = current.value.takeIf { it !== Policy.NONE } ?: now()
+
 	/* The text of the policy in force, null = none ever applied. */
 	suspend fun inForceText(): String? = dao.inForce()?.text
 

@@ -206,12 +206,11 @@ class MasterDataRepository(
 
 	/* All sites and home places, for start pre-fill and proximity proposals. */
 	suspend fun knownSites(): List<KnownSite> {
-		val clientCompany = HashMap<Long, Long>()
+		val clientCompany = dao.allClients().associate { it.id to it.companyId }
 		val out = ArrayList<KnownSite>()
 		dao.allCompanySites().forEach { out += KnownSite.Company(it.companyId, GeoPoint(it.lat, it.lon), it.radiusM) }
 		dao.allClientSites().forEach {
-			val companyId = clientCompany.getOrPut(it.clientId) { dao.client(it.clientId)?.companyId ?: return@forEach }
-			out += KnownSite.Client(companyId, it.clientId, GeoPoint(it.lat, it.lon), it.radiusM)
+			out += KnownSite.Client(clientCompany[it.clientId], it.clientId, GeoPoint(it.lat, it.lon), it.radiusM)
 		}
 		dao.allPlaces().filter { it.kind == PlaceKind.HOME }
 			.forEach { out += KnownSite.Home(GeoPoint(it.lat, it.lon), it.radiusM) }

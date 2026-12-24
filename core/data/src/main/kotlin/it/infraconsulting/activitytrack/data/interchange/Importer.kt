@@ -197,13 +197,13 @@ class Importer(private val db: ActivityTrackDatabase, private val clock: Clock) 
 		if (diff.isEmpty()) r.same("clients") else r.conflict("clients", x.key, diff.joinToString())
 	}
 
-	/* A client key is unique within its company; without a company the key must match one client only. */
+	/* A client key is unique within its company; without a company a client of none comes first, else the key must match one client only. */
 	private suspend fun clientId(r: Run, companyId: Long?, key: String): Long? {
-		if (companyId != null)
-			r.clients[companyId to key]?.let { return it }
-		val all = master.allClients().filter { companyId == null || it.companyId == companyId }
-		val matches = all.filter { it.externalCode == key }.ifEmpty { all.filter { it.name.equals(key, ignoreCase = true) } }
-		return matches.singleOrNull()?.id
+		r.clients[companyId to key]?.let { return it }
+		val all = master.allClients()
+		fun match(among: List<ClientEntity>) =
+			among.filter { it.externalCode == key }.ifEmpty { among.filter { it.name.equals(key, ignoreCase = true) } }.singleOrNull()?.id
+		return match(all.filter { it.companyId == companyId }) ?: if (companyId == null) match(all) else null
 	}
 
 	private suspend fun site(r: Run, x: XSite) {
@@ -292,6 +292,8 @@ class Importer(private val db: ActivityTrackDatabase, private val clock: Clock) 
 			val sk = runCatching { SegmentKind.valueOf(s.kind) }.getOrNull() ?: return r.skip("entries", x.key, "segment kind ${s.kind}")
 			val start = runCatching { Instant.parse(s.startUtc) }.getOrNull() ?: return r.skip("entries", x.key, "segment start ${s.startUtc}")
 			val end = runCatching { Instant.parse(s.endUtc!!) }.getOrNull() ?: return r.skip("entries", x.key, "segment end ${s.endUtc}")
+			if (end.isBefore(start))
+				return r.skip("entries", x.key, "segment end ${s.endUtc} before its start")
 			if ((sk == SegmentKind.ABSENCE) != (kind == ActivityKind.ABSENCE))
 				return r.skip("entries", x.key, "segment kind ${s.kind} in a $kind")
 			val source = runCatching { SegmentSource.valueOf(s.source) }.getOrDefault(SegmentSource.TRACKED)

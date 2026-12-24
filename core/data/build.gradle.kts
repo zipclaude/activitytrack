@@ -19,6 +19,9 @@ android {
 		sourceCompatibility = JavaVersion.VERSION_17
 		targetCompatibility = JavaVersion.VERSION_17
 	}
+
+	/* RoomJvm: Room on sqlite-jdbc touches a few classes of the Android stubs */
+	testOptions { unitTests.isReturnDefaultValues = true }
 }
 
 room {

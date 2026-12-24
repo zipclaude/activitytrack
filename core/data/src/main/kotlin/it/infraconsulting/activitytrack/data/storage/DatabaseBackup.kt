@@ -5,6 +5,9 @@ package it.infraconsulting.activitytrack.data.storage
 import android.database.sqlite.SQLiteDatabase
 import it.infraconsulting.activitytrack.data.db.ActivityTrackDatabase
 import java.io.File
+import java.nio.file.StandardCopyOption
+import java.nio.file.Files
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.time.Instant
@@ -138,13 +141,28 @@ class DatabaseBackup(
 
 	/*
 	 * Closes Room and puts [staged] in place of [dbFile] (WAL and SHM of the
-	 * old database removed). The process must restart afterwards.
+	 * old database removed). The process must restart afterwards. The copy
+	 * is complete on the disk before the old database goes, and takes its
+	 * place in one step: a full disk or a kill in between leaves a whole
+	 * database, the old or the new one (issue #199).
 	 */
 	fun swapIn(dbFile: File, staged: Staged) {
-		db.close()
-		File(dbFile.path + "-wal").delete()
-		File(dbFile.path + "-shm").delete()
-		staged.file.copyTo(dbFile, overwrite = true)
+		val copy = File(dbFile.path + "-restore")
+		try {
+			staged.file.inputStream().use { i ->
+				FileOutputStream(copy).use { o ->
+					i.copyTo(o)
+					o.fd.sync()
+				}
+			}
+			/* closing checkpoints the WAL into the old file, which is whole without it */
+			db.close()
+			File(dbFile.path + "-wal").delete()
+			File(dbFile.path + "-shm").delete()
+			Files.move(copy.toPath(), dbFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+		} finally {
+			copy.delete()
+		}
 		staged.file.delete()
 	}
 

@@ -50,6 +50,7 @@ import it.infraconsulting.activitytrack.domain.start.StartProposal
 import it.infraconsulting.activitytrack.domain.sync.SyncIds
 import it.infraconsulting.activitytrack.domain.tag.Tags
 import it.infraconsulting.activitytrack.domain.todo.TodoPlan
+import it.infraconsulting.activitytrack.domain.todo.plannedShiftMs
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
@@ -78,13 +79,15 @@ class EntryRepository(
 	private val db: ActivityTrackDatabase,
 	private val clock: Clock,
 	/* the choices a policy may change (issue #48): shortest segment */
-	private val behaviours: () -> it.infraconsulting.activitytrack.domain.policy.Behaviours = { it.infraconsulting.activitytrack.domain.policy.Behaviours() },
+	private val behaviours: suspend () -> it.infraconsulting.activitytrack.domain.policy.Behaviours = { it.infraconsulting.activitytrack.domain.policy.Behaviours() },
 	/* whether more activities may run at once (policy concurrentEntries, issue #132) */
-	private val concurrent: () -> Boolean = { true },
+	private val concurrent: suspend () -> Boolean = { true },
 	/* editable times, saving rounded times and the quanta (settings and policy) */
 	private val times: suspend () -> TimeRules = { TimeRules() },
+	/* whether work needs a client: not when the policy hides the client field, it could never be given (issue #199) */
+	private val clientRequired: suspend () -> Boolean = { true },
 ) {
-	private fun minLengthMs(): Long = behaviours().minDurationSec * 1000L
+	private suspend fun minLengthMs(): Long = behaviours().minDurationSec * 1000L
 
 	private val dao = db.entryDao()
 	private val master = db.masterDataDao()
@@ -153,7 +156,11 @@ class EntryRepository(
 	 */
 	suspend fun start(req: StartRequest, others: Map<Long, OnRunning> = emptyMap()): Long =
 		db.withTransaction {
-			others.forEach { (id, choice) -> if (choice == OnRunning.STOP) stop(id) else this.suspend(id) }
+			for ((id, choice) in others) {
+				/* a start in the past: the others end there too, or now when they began after it */
+				val at = req.startUtcMs?.takeIf { s -> s < clock.millis() && (latestBoundary(id, clock.millis()) ?: Long.MAX_VALUE) < s }
+				if (choice == OnRunning.STOP) stop(id, at) else this.suspend(id, at)
+			}
 			val id = if (req.todoId != null) startTodoFrom(req) else startNew(req)
 			req.endUtcMs?.let { end -> if (end <= clock.millis()) stop(id, end) }
 			id
@@ -168,7 +175,7 @@ class EntryRepository(
 	 * start the user typed may not.
 	 */
 	private suspend fun startNew(req: StartRequest, roundedAhead: Boolean = false): Long {
-		if (req.clientId == null && req.mode != SegmentKind.TRAVEL)
+		if (req.clientId == null && req.mode != SegmentKind.TRAVEL && clientRequired())
 			throw ValidationException(Reason.CLIENT_REQUIRED)
 		val companyId = companyFor(req.companyId, req.clientId)
 		val now = clock.millis()
@@ -233,7 +240,7 @@ class EntryRepository(
 		val id = req.todoId!!
 		val e = load(id)
 		val clientId = req.clientId ?: e.clientId
-		if (clientId == null && req.mode != SegmentKind.TRAVEL)
+		if (clientId == null && req.mode != SegmentKind.TRAVEL && clientRequired())
 			throw ValidationException(Reason.CLIENT_REQUIRED)
 		if (req.startUtcMs != null && req.startUtcMs > clock.millis())
 			throw ValidationException(Reason.FUTURE_TIME)
@@ -266,7 +273,7 @@ class EntryRepository(
 	 */
 	suspend fun createPast(req: PastRequest): Long = db.withTransaction {
 		val d = req.details
-		if (d.clientId == null)
+		if (d.clientId == null && clientRequired())
 			throw ValidationException(Reason.CLIENT_REQUIRED)
 		if (req.segments.isEmpty())
 			throw ValidationException(Reason.INVALID_SEGMENT, "no segment")
@@ -457,6 +464,16 @@ class EntryRepository(
 		},
 	)
 
+	/*
+	 * The planned segments a start removed, for a discard (issue #199): in memory as those of a tick, without
+	 * a time limit: a start is discarded only while under a minute was recorded.
+	 */
+	private val startedPlans: MutableMap<Long, List<SegmentEntity>> = java.util.Collections.synchronizedMap(
+		object : LinkedHashMap<Long, List<SegmentEntity>>() {
+			override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, List<SegmentEntity>>?) = size > MAX_TICKED_PLANS
+		},
+	)
+
 	/* TODO -> CLOSED: a task ticked off, the planned segments go (untick puts them back) */
 	suspend fun tick(entryId: Long) {
 		db.withTransaction {
@@ -579,7 +596,7 @@ class EntryRepository(
 		when (decision) {
 			is TravelFromWork.Switch -> {
 				applyTransition(e, decision.switch, null)
-				afterStart(entryId, SegmentKind.TRAVEL, at)
+				afterStart(entryId, SegmentKind.TRAVEL, at, switch = true)
 				entryId
 			}
 			is TravelFromWork.StopAndTravel -> {
@@ -611,7 +628,7 @@ class EntryRepository(
 			throw ValidationException(Reason.NOT_ALLOWED, x.message)
 		}
 		applyTransition(e, t, null)
-		afterStart(entryId, SegmentKind.TRAVEL, at)
+		afterStart(entryId, SegmentKind.TRAVEL, at, switch = true)
 	}
 
 	/*
@@ -713,8 +730,9 @@ class EntryRepository(
 	 * One command on one activity. With [exact] the instant of the command is
 	 * stored as given; otherwise it is now, rounded when saving rounded times
 	 * is on (4.2). Opening WORK or TRAVEL without concurrent activities
-	 * suspends the others (issue #132; a pause too, coordinator 2026-11-11),
-	 * and pulls back a future end of another activity (4.1).
+	 * suspends the others (issue #132; a pause too, coordinator 2026-11-11);
+	 * a start, resume or reopen, not a switch, pulls back a future end of
+	 * another activity (4.1).
 	 */
 	private suspend fun command(entryId: Long, cmd: ActivityCommand, exact: Boolean, retag: Boolean = false) {
 		val e = load(entryId)
@@ -726,7 +744,7 @@ class EntryRepository(
 			throw ValidationException(Reason.NOT_ALLOWED, x.message)
 		}
 		applyTransition(e, t, if (retag) t.open?.at?.toEpochMilli() else null)
-		t.open?.let { afterStart(entryId, it.kind, it.at.toEpochMilli()) }
+		t.open?.let { afterStart(entryId, it.kind, it.at.toEpochMilli(), switch = resolved is ActivityCommand.Switch) }
 	}
 
 	/* the command at now, rounded per 4.2 when that is on */
@@ -746,16 +764,25 @@ class EntryRepository(
 		val closeNow = Instant.ofEpochMilli(maxOf(nowMs, open?.startUtcMs ?: Long.MIN_VALUE))
 		fun ms(v: Long) = Instant.ofEpochMilli(v)
 		val r = rules.rounds
+		fun start(kind: SegmentKind) = if (r) ms(clearOfBegun(segs, roundStart(kind, nowMs, floor, rules), nowMs)) else now
 		return when (cmd) {
-			is ActivityCommand.Start -> cmd.copy(at = if (r) ms(roundStart(cmd.kind, nowMs, floor, rules)) else now)
-			is ActivityCommand.Resume -> cmd.copy(at = if (r) ms(roundStart(cmd.kind, nowMs, floor, rules)) else now)
-			is ActivityCommand.Reopen -> cmd.copy(at = if (r) ms(roundStart(cmd.kind, nowMs, floor, rules)) else now)
+			is ActivityCommand.Start -> cmd.copy(at = start(cmd.kind))
+			is ActivityCommand.Resume -> cmd.copy(at = start(cmd.kind))
+			is ActivityCommand.Reopen -> cmd.copy(at = start(cmd.kind))
 			is ActivityCommand.Switch -> cmd.copy(at = if (r && open != null) ms(roundSwitch(open, cmd.kind, nowMs, rules)) else closeNow)
 			is ActivityCommand.Stop -> cmd.copy(at = if (r && open != null) ms(roundStop(open, nowMs, rules)) else closeNow)
 			is ActivityCommand.Suspend -> cmd.copy(at = closeNow)
 			else -> cmd
 		}
 	}
+
+	/*
+	 * [at], or now when it meets the start of a segment that goes on after
+	 * now (an end ahead, 4.1): that one is work done, it ends where the new
+	 * one starts and must keep its time (issue #199).
+	 */
+	private fun clearOfBegun(segs: List<SegmentEntity>, at: Long, nowMs: Long): Long =
+		if (at < nowMs && segs.any { !it.planned && it.startUtcMs == at && it.endUtcMs != null && it.endUtcMs > nowMs }) nowMs else at
 
 	private fun roundStart(kind: SegmentKind, nowMs: Long, notBefore: Long?, rules: TimeRules): Long =
 		InstantRounding.start(Instant.ofEpochMilli(nowMs), InstantRounding.quantum(kind, rules.rounding), clock.zone, notBefore?.let(Instant::ofEpochMilli)).toEpochMilli()
@@ -774,9 +801,14 @@ class EntryRepository(
 	/* the transition's effects in the order of ActivityTransition, then the row; [retagFrom]: the samples since then join the opened segment */
 	private suspend fun applyTransition(e: TimeEntryEntity, t: ActivityTransition, retagFrom: Long?) {
 		val nowMs = clock.millis()
-		if (t.deletePlanned)
-			dao.deletePlannedSegments(e.id)
 		val opened = t.open
+		if (t.deletePlanned) {
+			if (opened != null) {
+				val plan = dao.segments(e.id).filter { it.planned }
+				if (plan.isNotEmpty()) startedPlans[e.id] = plan else startedPlans.remove(e.id)
+			}
+			dao.deletePlannedSegments(e.id)
+		}
 		t.closeAt?.let { closeAt ->
 			val real = dao.segments(e.id).filter { !it.planned }
 			val open = real.lastOrNull { it.endUtcMs == null }
@@ -816,14 +848,17 @@ class EntryRepository(
 		verify(e.id)
 	}
 
-	/* an activity began working or travelling at [atMs]: the others make room (concurrency, 4.1) */
-	private suspend fun afterStart(entryId: Long, kind: SegmentKind, atMs: Long) {
+	/* an activity began working or travelling at [atMs]: the others make room (concurrency; 4.1, but not for a [switch]) */
+	private suspend fun afterStart(entryId: Long, kind: SegmentKind, atMs: Long, switch: Boolean = false) {
 		if (kind != SegmentKind.PAUSE && !concurrent())
 			for (other in dao.activeEntries().filter { it.id != entryId }) {
-				val at = maxOf(atMs, dao.segments(other.id).filter { !it.planned }.maxOfOrNull { it.startUtcMs } ?: Long.MIN_VALUE)
+				val from = dao.segments(other.id).filter { !it.planned }.maxOfOrNull { it.startUtcMs } ?: Long.MIN_VALUE
+				/* a rounded start may lie before the segment to close: it ends now, not where it began (issue #199) */
+				val at = if (atMs > from) atMs else maxOf(from, clock.millis())
 				command(other.id, ActivityCommand.Suspend(Instant.ofEpochMilli(at)), exact = true)
 			}
-		pullBack(entryId, atMs)
+		if (!switch)
+			pullBack(entryId, atMs)
 	}
 
 	/*
@@ -832,6 +867,8 @@ class EntryRepository(
 	 * issue #179): that end moves back to the new start, with a notice. A
 	 * segment that lies wholly ahead and that the start comes at or before (a
 	 * declared return trip, 3.2) goes instead, with a notice of its own (R4).
+	 * One already begun never goes (issue #199): a start typed at its very
+	 * start, in the same activity, is refused.
 	 */
 	private suspend fun pullBack(entryId: Long, startMs: Long, own: Boolean = false) {
 		val nowMs = clock.millis()
@@ -850,6 +887,8 @@ class EntryRepository(
 					moved += PulledBack(other.id, end, startMs, removed = s.kind)
 				}
 				is FutureClose.Effect.EndAt -> {
+					if (own && fx.end.toEpochMilli() > startMs)
+						throw ValidationException(Reason.BEFORE_SEGMENT)
 					dao.updateSegment(s.copy(endUtcMs = fx.end.toEpochMilli()))
 					moved += PulledBack(other.id, end, fx.end.toEpochMilli())
 				}
@@ -885,6 +924,18 @@ class EntryRepository(
 		val e = load(entryId)
 		val p = e.plan()?.postponed(minutes, clock.instant(), clock.zone) ?: return@withTransaction
 		dao.updateEntry(e.copy(planEpochDay = p.day.toEpochDay(), planStartMin = p.startMin, planRemindedUtcMs = null, updatedUtcMs = clock.millis()))
+		movePlanned(entryId, e.plan(), p)
+	}
+
+	/* the planned segments follow the plan (issue #199): left behind they would lie before its day */
+	private suspend fun movePlanned(entryId: Long, from: TodoPlan?, to: TodoPlan?) {
+		if (from == null || to == null)
+			return
+		val planned = dao.segments(entryId).filter { it.planned }
+		val first = planned.minOfOrNull { it.startUtcMs } ?: return
+		val by = plannedShiftMs(from, to, first, clock.zone)
+		if (by != 0L)
+			planned.forEach { dao.updateSegment(it.copy(startUtcMs = it.startUtcMs + by, endUtcMs = it.endUtcMs?.plus(by))) }
 	}
 
 	/* TODO activities planned on [day] that nobody worked on that day (issue #52: asked at the end of the working hours). */
@@ -900,7 +951,9 @@ class EntryRepository(
 			val e = dao.entry(id) ?: continue
 			if (e.planEpochDay == null || !e.isOpenTodo())
 				continue
-			dao.updateEntry(e.copy(planEpochDay = day.toEpochDay(), planRemindedUtcMs = null, updatedUtcMs = clock.millis()))
+			val moved = e.copy(planEpochDay = day.toEpochDay(), planRemindedUtcMs = null, updatedUtcMs = clock.millis())
+			dao.updateEntry(moved)
+			movePlanned(id, e.plan(), moved.plan())
 		}
 	}
 
@@ -909,12 +962,15 @@ class EntryRepository(
 
 	/*
 	 * An activity put back as it was before a change ("Annulla", issue #97):
-	 * the row only, when its state did not move meanwhile; segments stay.
+	 * the row only, when its state did not move meanwhile; of the segments
+	 * only the planned ones move, back with their plan.
 	 */
 	suspend fun putBack(e: TimeEntryEntity) = db.withTransaction {
 		val now = dao.entry(e.id) ?: return@withTransaction
-		if (now.status == e.status && now.mode == e.mode)
+		if (now.status == e.status && now.mode == e.mode) {
 			dao.updateEntry(e.copy(updatedUtcMs = clock.millis()))
+			movePlanned(e.id, now.plan(), e.plan())
+		}
 	}
 
 	/* ---------------------------------------------------------------- details and segments */
@@ -1102,7 +1158,7 @@ class EntryRepository(
 	}
 
 	/* A segment typed by hand: valid times, the kind's rules; starts not after [now], ends not after [limit] */
-	private fun checkSegment(s: SegmentInput, now: Long, limit: Long) {
+	private suspend fun checkSegment(s: SegmentInput, now: Long, limit: Long) {
 		if (s.startUtcMs < s.endUtcMs && s.endUtcMs - s.startUtcMs < minLengthMs())
 			throw ValidationException(Reason.TOO_SHORT)
 		if (s.startUtcMs >= s.endUtcMs || s.startUtcMs > now || s.endUtcMs > limit ||
@@ -1323,7 +1379,8 @@ class EntryRepository(
 	/*
 	 * Discarding undoes the mistaken start, not the work planned before it:
 	 * a TODO started by mistake ([wasTodo]) goes back to TODO (its real
-	 * segments go, what was sent for them is deleted remotely); an activity
+	 * segments go, what was sent for them is deleted remotely, the planned
+	 * ones come back as new records, as in [untick]); an activity
 	 * born running goes to the bin, restorable, never deleted for good.
 	 */
 	suspend fun discard(entryId: Long) = db.withTransaction {
@@ -1344,7 +1401,9 @@ class EntryRepository(
 				unansweredReminders = 0, updatedUtcMs = clock.millis(),
 			),
 		)
+		startedPlans[entryId]?.forEach { dao.insertSegment(it.copy(id = 0, uid = SyncIds.random())) }
 		verify(entryId)
+		startedPlans.remove(entryId)
 	}
 
 	companion object {
@@ -1380,7 +1439,7 @@ class EntryRepository(
 	 */
 	private suspend fun writeInstant(entryId: Long, requested: Long): Long {
 		val now = clock.millis()
-		return maxOf(minOf(requested, now), latestBoundary(entryId, now) ?: Long.MIN_VALUE)
+		return clearOfBegun(dao.segments(entryId), maxOf(minOf(requested, now), latestBoundary(entryId, now) ?: Long.MIN_VALUE), now)
 	}
 
 	/*

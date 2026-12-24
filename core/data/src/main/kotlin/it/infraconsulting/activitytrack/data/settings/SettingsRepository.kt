@@ -47,17 +47,24 @@ private val Context.settingsStore: DataStore<Preferences> by preferencesDataStor
  * AppSettings defaults; every write is validated. Key names are persisted:
  * never rename them.
  */
-class SettingsRepository(context: Context, private val policy: StateFlow<Policy> = MutableStateFlow(Policy.NONE)) {
+class SettingsRepository(
+	context: Context,
+	private val policy: StateFlow<Policy> = MutableStateFlow(Policy.NONE),
+	/* the policy in force even before [policy] has it (a cold start, issue #199) */
+	private val loaded: suspend () -> Policy = { policy.value },
+) {
 	private val store = context.applicationContext.settingsStore
 
 	/* the values a policy fixes (issue #48) win over the stored ones */
-	val settings: Flow<AppSettings> = store.data
+	private val own: Flow<AppSettings> = store.data
 		.catch { if (it is IOException) emit(emptyPreferences()) else throw it }
 		.map(::read)
-		.combine(policy) { s, p -> p.enforce(s).validated() }
+
+	val settings: Flow<AppSettings> = own
+		.combine(policy.map { if (it === Policy.NONE) loaded() else it }) { s, p -> p.enforce(s).validated() }
 		.distinctUntilChanged()
 
-	suspend fun current(): AppSettings = settings.first()
+	suspend fun current(): AppSettings = own.first().let { loaded().enforce(it).validated() }
 
 	/*
 	 * Once, at the first start with the language setting: the [system]'s per-app language becomes the user's
@@ -77,7 +84,8 @@ class SettingsRepository(context: Context, private val policy: StateFlow<Policy>
 	}
 
 	suspend fun update(transform: (AppSettings) -> AppSettings) {
-		store.edit { p -> write(p, policy.value.enforce(transform(read(p))).validated()) }
+		val policy = loaded()
+		store.edit { p -> write(p, policy.enforce(transform(read(p))).validated()) }
 	}
 
 	private object K {

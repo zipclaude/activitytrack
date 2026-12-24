@@ -99,12 +99,14 @@ class Exporter(private val db: ActivityTrackDatabase) {
 			out = out.copy(
 				entries = candidates.filter { e ->
 					val segs = segments[e.id].orEmpty().filter { !it.planned }
+					/* a task ticked off has no time of its own: it belongs to when it was */
+					val ticked = e.closedUtcMs?.takeIf { segs.isEmpty() }
 					(f.tag == null || f.tag in tags[e.id].orEmpty()) &&
 					/* a TODO activity has no time of its own: not filtered by the period */
 					(e.status == ActivityStatus.TODO || (
 					/* touching the period: an open segment counts as "until now" */
-					(fromMs == null || segs.any { (it.endUtcMs ?: now.toEpochMilli()) > fromMs }) &&
-						(toMs == null || segs.any { it.startUtcMs < toMs })))
+					(fromMs == null || (ticked != null && ticked >= fromMs) || segs.any { (it.endUtcMs ?: now.toEpochMilli()) > fromMs }) &&
+						(toMs == null || (ticked != null && ticked < toMs) || segs.any { it.startUtcMs < toMs })))
 				}.map { e ->
 					XEntry(
 						key = e.uid ?: "entry-${e.id}",

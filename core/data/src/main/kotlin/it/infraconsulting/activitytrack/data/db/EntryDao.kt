@@ -124,16 +124,18 @@ interface EntryDao {
 	)
 	suspend fun segmentsBetween(fromUtcMs: Long, toUtcMs: Long): List<SegmentEntity>
 
-	/* Default activity and role: last entry on the same client since [sinceUtcMs]. */
+	/* Default activity and role: last entry on the same client since [sinceUtcMs], really done (no to-do, absence, deleted one). */
 	@Query(
 		"SELECT * FROM time_entry WHERE client_id = :clientId AND created_utc_ms >= :sinceUtcMs " +
+			"AND deleted_utc_ms IS NULL AND kind = 'ACTIVITY' AND status != 'TODO' " +
 			"AND activity IS NOT NULL ORDER BY created_utc_ms DESC LIMIT 1",
 	)
 	suspend fun lastOnClient(clientId: Long, sinceUtcMs: Long): TimeEntryEntity?
 
-	/* Most recent entry with a company created since [sinceUtcMs] (start of today). */
+	/* Most recent entry with a company created since [sinceUtcMs] (start of today), really done as above. */
 	@Query(
 		"SELECT * FROM time_entry WHERE company_id IS NOT NULL AND created_utc_ms >= :sinceUtcMs " +
+			"AND deleted_utc_ms IS NULL AND kind = 'ACTIVITY' AND status != 'TODO' " +
 			"ORDER BY created_utc_ms DESC LIMIT 1",
 	)
 	suspend fun lastWithCompanySince(sinceUtcMs: Long): TimeEntryEntity?
