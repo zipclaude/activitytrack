@@ -81,6 +81,8 @@ class CallReceiver : BroadcastReceiver() {
 
 object CallMonitor {
 	private const val CHANNEL = NotificationChannels.CONFIRM
+	/* the id is a time: the tag keeps it apart from the activities' notices */
+	private const val TAG_CALL = "call"
 
 	fun permitted(context: Context): Boolean =
 		listOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG)
@@ -168,6 +170,6 @@ object CallMonitor {
 			.setAutoCancel(true)
 			.addAction(Notification.Action.Builder(null, app.getString(R.string.call_propose_action), open).build())
 			.build()
-		app.getSystemService(NotificationManager::class.java).notify((startMs / 1000).toInt(), n)
+		app.getSystemService(NotificationManager::class.java).notify(TAG_CALL, (startMs / 1000).toInt(), n)
 	}
 }

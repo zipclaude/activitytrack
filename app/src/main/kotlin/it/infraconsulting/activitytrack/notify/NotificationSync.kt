@@ -35,10 +35,7 @@ class NotificationSync(
 	fun start() {
 		scope.launch {
 			/* entries notified before a process restart are cancelled if no longer open */
-			var previous = context.getSystemService(NotificationManager::class.java).activeNotifications
-				.map { it.id / 16L }
-				.filter { it > 0 }
-				.toSet()
+			var previous = NotificationIds.entriesOf(context.getSystemService(NotificationManager::class.java).shown())
 			val fallback = context.getString(R.string.app_name)
 			combine(
 				container.entries.openEntries,

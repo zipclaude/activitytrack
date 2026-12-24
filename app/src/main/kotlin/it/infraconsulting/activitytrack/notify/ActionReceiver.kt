@@ -9,14 +9,18 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import it.infraconsulting.activitytrack.ActivityTrackApp
+import it.infraconsulting.activitytrack.data.repo.plan
 import it.infraconsulting.activitytrack.data.repo.ValidationException
-import it.infraconsulting.activitytrack.domain.model.QuickAction
 import it.infraconsulting.activitytrack.domain.activity.IllegalActivityCommandException
+import it.infraconsulting.activitytrack.domain.model.QuickAction
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /*
  * Notification actions (DESIGN §6.1): applied straight to the repository,
@@ -59,18 +63,26 @@ class ActionReceiver : BroadcastReceiver() {
 					ACTION_DISMISS -> {}
 				}
 				/* the answered reminder or prompt goes away; ongoing/to-complete are re-synced */
-				val nm = context.getSystemService(NotificationManager::class.java)
-				for (slot in ANSWERED)
-					nm.cancel(NotificationIds.of(entryId, slot))
+				answered(context, entryId)
 			} catch (e: IllegalActivityCommandException) {
 				/* stale notification: the entry already changed state */
 				Log.i(TAG, "ignored: ${e.message}")
+				answered(context, entryId)
 			} catch (e: ValidationException) {
 				Log.w(TAG, "rejected: ${e.message}")
+				/* the same, as the repository tells it: left there, its buttons would do nothing again */
+				if (e.reason == ValidationException.Reason.NOT_ALLOWED || e.reason == ValidationException.Reason.NOT_FOUND)
+					answered(context, entryId)
 			} finally {
 				pending.finish()
 			}
 		}
+	}
+
+	private fun answered(context: Context, entryId: Long) {
+		val nm = context.getSystemService(NotificationManager::class.java)
+		for (slot in ANSWERED)
+			nm.cancel(NotificationIds.of(entryId, slot))
 	}
 
 	/* Day-start prompt answered "absent today": FULL_DAY absence, prompt dismissed. */
@@ -83,7 +95,11 @@ class ActionReceiver : BroadcastReceiver() {
 		val day = LocalDate.ofEpochDay(epochDay)
 		scope.launch {
 			try {
-				app.container.entries.createAbsence(it.infraconsulting.activitytrack.data.repo.AbsenceRequest(fromEpochDay = day.toEpochDay()))
+				once.withLock {
+					/* a second tap, or something recorded since the prompt: no absence on top of it */
+					if (day !in app.container.entries.handledDays(day, day, ZoneId.systemDefault()))
+						app.container.entries.createAbsence(it.infraconsulting.activitytrack.data.repo.AbsenceRequest(fromEpochDay = day.toEpochDay()))
+				}
 				context.getSystemService(NotificationManager::class.java).cancel(NotificationIds.of(0, NotificationIds.DAY_START))
 			} catch (e: ValidationException) {
 				Log.w(TAG, "rejected: ${e.message}")
@@ -96,10 +112,15 @@ class ActionReceiver : BroadcastReceiver() {
 	/* Planned to-do reminder answered "postpone": the plan moves on, the reminder comes again before it. */
 	private fun postpone(context: Context, app: ActivityTrackApp, intent: Intent, pending: PendingResult) {
 		val todoId = intent.getLongExtra(EXTRA_TODO, -1)
+		val start = intent.getLongExtra(EXTRA_START, -1)
 		scope.launch {
 			try {
 				if (todoId >= 0) {
-					app.container.entries.postpone(todoId, app.container.settings.current().planSnoozeMin)
+					once.withLock {
+						/* only the plan the notice is about: a second tap would postpone it again */
+						if (app.container.entries.find(todoId)?.plan()?.start(ZoneId.systemDefault())?.toEpochMilli() == start)
+							app.container.entries.postpone(todoId, app.container.settings.current().planSnoozeMin)
+					}
 					context.getSystemService(NotificationManager::class.java).cancel(NotificationIds.of(todoId, NotificationIds.PLANNED))
 				}
 			} catch (e: ValidationException) {
@@ -132,6 +153,7 @@ class ActionReceiver : BroadcastReceiver() {
 		private const val EXTRA_REPLAN_DAY = "replan_day"
 		private const val ACTION_POSTPONE_TODO = "it.infraconsulting.activitytrack.action.POSTPONE_TODO"
 		private const val EXTRA_TODO = "todo"
+		private const val EXTRA_START = "start"
 		private const val ACTION_ABSENT = "it.infraconsulting.activitytrack.action.ABSENT"
 		private const val EXTRA_DAY = "day"
 		private const val ACTION_COMMAND = "it.infraconsulting.activitytrack.action.COMMAND"
@@ -156,6 +178,9 @@ class ActionReceiver : BroadcastReceiver() {
 
 		/* Receivers have ~10 s; repository calls are short single transactions. */
 		private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+		/* one answer at a time, where a second tap would find the first one not stored yet */
+		private val once = Mutex()
 
 		private fun intent(
 			context: Context,
@@ -222,11 +247,11 @@ class ActionReceiver : BroadcastReceiver() {
 				PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
 			)
 
-		fun postponeTodo(context: Context, todoId: Long): PendingIntent =
+		fun postponeTodo(context: Context, todoId: Long, startMs: Long): PendingIntent =
 			PendingIntent.getBroadcast(
 				context,
 				-(todoId * 4 + 2).toInt(),
-				Intent(context, ActionReceiver::class.java).setAction(ACTION_POSTPONE_TODO).putExtra(EXTRA_TODO, todoId),
+				Intent(context, ActionReceiver::class.java).setAction(ACTION_POSTPONE_TODO).putExtra(EXTRA_TODO, todoId).putExtra(EXTRA_START, startMs),
 				PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
 			)
 

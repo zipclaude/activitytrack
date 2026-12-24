@@ -50,7 +50,33 @@ object NotificationIds {
 	const val UNWORKED = 10
 
 	fun of(entryId: Long, slot: Int): Int = (entryId * 16 + slot).toInt()
+
+	/* the slots of a running activity's own notices, and the channel each is posted on */
+	private val ENTRY_SLOTS = mapOf(
+		ONGOING to NotificationChannels.ONGOING, CONFIRM to NotificationChannels.CONFIRM, PAUSE to NotificationChannels.PAUSE,
+		MOVEMENT to NotificationChannels.MOVEMENT, ARRIVAL to NotificationChannels.ARRIVAL, TO_COMPLETE to NotificationChannels.TO_COMPLETE,
+		PLANNED_END to NotificationChannels.CONFIRM,
+	)
+
+	/*
+	 * The activities the notices on show ([shown]: id and channel) belong to.
+	 * The other notices (sync, plugins, updates, policy) have ids of their own
+	 * which read as an entry's: the channel tells them apart.
+	 */
+	fun entriesOf(shown: List<Pair<Int, String>>): Set<Long> =
+		shown.filter { (id, channel) -> id >= 16 && ENTRY_SLOTS[id % 16] == channel }.map { it.first / 16L }.toSet()
+
+	/*
+	 * The reminders of planned to-dos on show that no longer hold; [holding]
+	 * the to-dos whose plan is the one they were reminded of.
+	 */
+	fun stalePlanned(shown: List<Pair<Int, String>>, holding: Set<Long>): List<Int> =
+		shown.filter { (id, channel) -> channel == NotificationChannels.PLANNED && id % 16 == PLANNED && id / 16L !in holding }.map { it.first }
 }
+
+/* The notices on show, as id and channel; those with a tag (calls) are never an activity's. */
+internal fun NotificationManager.shown(): List<Pair<Int, String>> =
+	activeNotifications.filter { it.tag == null }.map { it.id to it.notification.channelId.orEmpty() }
 
 object EntryNotifications {
 	fun openAppIntent(context: Context, requestCode: Int = 0): PendingIntent =
@@ -60,15 +86,6 @@ object EntryNotifications {
 			Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
 			PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
 		)
-
-	fun commandLabel(context: Context, cmd: QuickAction, mode: SegmentKind?): String = context.getString(
-		when (cmd) {
-			QuickAction.WORK -> if (mode == SegmentKind.PAUSE) R.string.cmd_resume else R.string.cmd_work
-			QuickAction.TRAVEL -> R.string.cmd_travel
-			QuickAction.PAUSE -> R.string.cmd_pause
-			QuickAction.STOP -> R.string.cmd_stop
-		},
-	)
 
 	fun modeText(context: Context, mode: SegmentKind?): String = context.getString(
 		when (mode) {
@@ -109,11 +126,12 @@ object EntryNotifications {
 			.setCategory(Notification.CATEGORY_STOPWATCH)
 			.setContentIntent(openAppIntent(context))
 		e.activity?.let { b.setSubText(it) }
+		val resume = resumeAction(e, info.segments)
 		for (cmd in ongoingActions(e))
 			b.addAction(
 				Notification.Action.Builder(
 					commandIcon(context, cmd),
-					commandLabel(context, cmd, e.mode),
+					context.getString(commandLabel(cmd, resume)),
 					ActionReceiver.command(context, e.id, cmd),
 				).build(),
 			)
@@ -156,7 +174,7 @@ object EntryNotifications {
 	private fun cancelAll(nm: NotificationManager, entryId: Long) {
 		for (slot in listOf(
 			NotificationIds.ONGOING, NotificationIds.CONFIRM, NotificationIds.PAUSE,
-			NotificationIds.MOVEMENT, NotificationIds.ARRIVAL, NotificationIds.TO_COMPLETE,
+			NotificationIds.MOVEMENT, NotificationIds.ARRIVAL, NotificationIds.TO_COMPLETE, NotificationIds.PLANNED_END,
 		))
 			nm.cancel(NotificationIds.of(entryId, slot))
 	}

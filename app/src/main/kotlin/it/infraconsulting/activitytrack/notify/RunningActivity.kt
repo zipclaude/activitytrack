@@ -2,6 +2,8 @@
 /* SPDX-FileCopyrightText: 2026 Flavio Visentin <flavio-activitytrack@infraconsulting.it> */
 package it.infraconsulting.activitytrack.notify
 
+import androidx.annotation.StringRes
+import it.infraconsulting.activitytrack.R
 import it.infraconsulting.activitytrack.data.db.SegmentEntity
 import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
 import it.infraconsulting.activitytrack.domain.activity.ActivityCommand
@@ -12,6 +14,7 @@ import it.infraconsulting.activitytrack.domain.activity.Displayed
 import it.infraconsulting.activitytrack.domain.model.QuickAction
 import it.infraconsulting.activitytrack.domain.model.SegmentKind
 import it.infraconsulting.activitytrack.ui.common.snapshot
+import it.infraconsulting.activitytrack.ui.home.resumeKindOf
 import java.time.Instant
 import java.time.ZoneId
 
@@ -62,4 +65,34 @@ fun ongoingActions(e: TimeEntryEntity): List<QuickAction> {
 	}.toSet()
 	/* travel left of work, as on the Home (issue #180) */
 	return listOf(QuickAction.PAUSE, QuickAction.TRAVEL, QuickAction.WORK, QuickAction.STOP).filter { it in found }
+}
+
+/* What "Riprendi" goes back to: the kind open before the pause, or before the activity was suspended; null while it works or travels. */
+internal fun resumeAction(e: TimeEntryEntity, segments: List<SegmentEntity>): QuickAction? = when {
+	e.mode != null && e.mode != SegmentKind.PAUSE -> null
+	resumeKindOf(e, segments) == SegmentKind.TRAVEL -> QuickAction.TRAVEL
+	else -> QuickAction.WORK
+}
+
+/* The label of [cmd] on a notification or widget; [resume] is the one to call "Riprendi" ([resumeAction]). */
+@StringRes
+internal fun commandLabel(cmd: QuickAction, resume: QuickAction?): Int = when (cmd) {
+	resume -> R.string.cmd_resume
+	QuickAction.WORK -> R.string.cmd_work
+	QuickAction.TRAVEL -> R.string.cmd_travel
+	QuickAction.PAUSE -> R.string.cmd_pause
+	QuickAction.STOP -> R.string.cmd_stop
+}
+
+/*
+ * The one activity a widget or the tile shows: one with a segment open
+ * before a suspended one, then the last that started or ended a segment, as
+ * the Home's big card. Not the last updated: an edit or a sync of another
+ * activity would swap it, and "Ferma" would close the wrong one.
+ */
+internal fun mostRecent(open: List<TimeEntryEntity>, segments: List<SegmentEntity>): TimeEntryEntity? {
+	val byEntry = segments.groupBy { it.entryId }
+	return open.maxWithOrNull(
+		compareBy({ it.isTicking }, { e -> byEntry[e.id].orEmpty().maxOfOrNull { maxOf(it.startUtcMs, it.endUtcMs ?: 0L) } ?: e.updatedUtcMs }, { it.id }),
+	)
 }
