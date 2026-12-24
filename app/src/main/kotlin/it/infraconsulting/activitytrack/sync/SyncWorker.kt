@@ -42,12 +42,28 @@ import kotlinx.coroutines.launch
  * required, retried with backoff on network errors; a revoked phone stops.
  */
 class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
-	override suspend fun doWork(): Result {
+	override suspend fun doWork(): Result = try {
+		sync()
+	} catch (e: kotlinx.coroutines.CancellationException) {
+		throw e
+	} catch (e: Exception) {
+		/* never a sync that stops without saying why (issue #199): Settings shows it, and it is tried again */
+		Log.w(TAG, "sync", e)
+		(applicationContext as ActivityTrackApp).container.sync.run { it.failed("${e.javaClass.simpleName}: ${e.message}") }
+		Result.retry()
+	}
+
+	private suspend fun sync(): Result {
 		val app = applicationContext as ActivityTrackApp
 		val account = app.syncAccount
 		val http = account.http() ?: return Result.success()
-		val token = account.token() ?: return Result.success()
 		if (account.revoked.value) return Result.success()
+		val token = account.token()
+		if (token == null) {
+			/* the phone's Keystore no longer opens it: only a new pairing helps */
+			app.container.sync.run { it.failed(app.getString(R.string.sync_token_lost)) }
+			return Result.success()
+		}
 		/* the plugin holder may have moved (issue #118); a server that no longer speaks this app's schema says so (SYNC.md §12) */
 		val before = account.incompatible.value
 		account.head()
@@ -102,7 +118,6 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 			if (account.markIncompatible(e.code)) incompatible(app, e.code)
 			Result.success()
 		} catch (e: IOException) {
-			app.container.sync.run { it.failed("network: ${e.message}") }
 			Result.retry()
 		} catch (e: SyncFailed) {
 			Result.retry()

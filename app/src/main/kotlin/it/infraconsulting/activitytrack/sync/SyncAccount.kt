@@ -24,7 +24,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 
 /*
  * The pairing with ActivityTrack Web: the token and the pin live in the
@@ -127,7 +127,7 @@ class SyncAccount(
 		mapsRev = o["mapsRev"]?.jsonPrimitive?.takeIf { it.isString }?.content
 		/* the signed update manifest the server relays (issue #1); checked by Updates, never trusted here */
 		updateManifest = it.infraconsulting.activitytrack.domain.update.UpdateManifest.relayed(o)
-		return o["rev"]?.jsonPrimitive?.long
+		return (o["rev"] as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull
 	}
 
 	/* `update` of the last head answer: the manifest as text, null when the server has none to announce */
@@ -140,8 +140,12 @@ class SyncAccount(
 	var mapsRev: String? = null
 		private set
 
-	/* true when the server has changes after [cursor] (the cheap check while the app is in front) */
-	suspend fun serverAhead(cursor: Long): Boolean = (head() ?: return false) > cursor
+	/*
+	 * True when the server has changes after [cursor], or is behind it
+	 * (restored from a backup, issue #199: the sync sends back what it lost):
+	 * the cheap check while the app is in front.
+	 */
+	suspend fun serverAhead(cursor: Long): Boolean = (head() ?: return false) != cursor
 
 	/* a pairing link that opened the app, waiting for the user to confirm it */
 	val pendingLink = MutableStateFlow<String?>(null)
@@ -184,13 +188,16 @@ class SyncAccount(
 			pluginHolder = answer.pluginHolder,
 			signerKey = link.signerKey,
 		)
-		dao.forgetServer()
+		/* the same server and user as before keep the changes not sent yet (issue #199) */
+		val same = (_info.value?.let(::accountOf) ?: secrets.getApp(LAST_ACCOUNT)) == accountOf(info)
+		if (!same) dao.forgetServer()
 		/* another server: what the old one said no longer applies */
 		keepServerVersion(null)
 		secrets.putApp(TOKEN, answer.token)
 		secrets.putApp(PIN, link.pin)
 		secrets.putApp(INFO, PairApi.json.encodeToString(SyncAccountInfo.serializer(), info))
-		dao.setServer(link.server)
+		secrets.putApp(LAST_ACCOUNT, null)
+		if (same) dao.resumeServer(link.server) else dao.setServer(link.server)
 		secrets.putApp(REVOKED, null)
 		_revoked.value = false
 		markIncompatible(null)
@@ -198,8 +205,11 @@ class SyncAccount(
 		return info
 	}
 
-	/* forgets the server; the phone keeps all its data */
+	private fun accountOf(i: SyncAccountInfo) = listOf(i.server, i.org, i.username).joinToString("\n")
+
+	/* forgets the server; the phone keeps all its data, and what it had not sent in case it is paired again as before */
 	suspend fun unpair() {
+		_info.value?.let { secrets.putApp(LAST_ACCOUNT, accountOf(it)) }
 		secrets.putApp(TOKEN, null)
 		secrets.putApp(PIN, null)
 		secrets.putApp(INFO, null)
@@ -209,7 +219,7 @@ class SyncAccount(
 		secrets.putApp(SERVER_POLICY, null)
 		secrets.putApp(IGNORED_FILE, null)
 		keepServerVersion(null)
-		dao.forgetServer()
+		dao.detachServer()
 		_revoked.value = false
 		_info.value = null
 	}
@@ -221,6 +231,7 @@ class SyncAccount(
 		private const val TOKEN = "sync.token"
 		private const val PIN = "sync.pin"
 		private const val INFO = "sync.info"
+		private const val LAST_ACCOUNT = "sync.lastAccount"
 		private const val REVOKED = "sync.revoked"
 		private const val INCOMPATIBLE = "sync.incompatible"
 		private const val SERVER_POLICY = "sync.policy"

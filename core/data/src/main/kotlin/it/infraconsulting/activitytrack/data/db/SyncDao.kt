@@ -23,7 +23,30 @@ interface SyncDao {
 	@Query("UPDATE sync_state SET server_url = :url, enabled = 0, applying = 0, cursor = 0, clock_offset_ms = 0, last_sync_utc_ms = NULL, last_error = NULL WHERE id = 1")
 	suspend fun setServer(url: String)
 
-	/* unpaired: the phone keeps its data, the bookkeeping of the old server goes */
+	/*
+	 * Paired again with the same server and user (a pairing revoked or lost,
+	 * issue #199): the changes not sent yet stay, each with what the server
+	 * had of its record, so the first sync that follows pulls everything and
+	 * does not put the server's older values over them.
+	 */
+	@Transaction
+	suspend fun resumeServer(url: String) {
+		restartState(url)
+		clearSettledShadow()
+		clearErrors()
+	}
+
+	@Query("UPDATE sync_state SET server_url = :url, applying = 0, cursor = 0, clock_offset_ms = 0, last_sync_utc_ms = NULL, last_error = NULL WHERE id = 1")
+	suspend fun restartState(url: String)
+
+	@Query("DELETE FROM sync_shadow WHERE NOT EXISTS (SELECT 1 FROM sync_change WHERE sync_change.type = sync_shadow.type AND sync_change.uid = sync_shadow.uid)")
+	suspend fun clearSettledShadow()
+
+	/* unpaired: what changes from now on is still logged, for a pairing with the same server and user */
+	@Query("UPDATE sync_state SET server_url = NULL, last_error = NULL WHERE id = 1")
+	suspend fun detachServer()
+
+	/* another server or user: the phone keeps its data, the bookkeeping of the old server goes */
 	@Transaction
 	suspend fun forgetServer() {
 		clearState()

@@ -44,6 +44,13 @@ class SyncEngineTest {
 		val files = HashMap<String, ByteArray>()
 		/* scope exits sent with every pull, as (type, uid) */
 		val gone = ArrayList<Pair<String, String>>()
+		/* a change of a deleted record is answered with its tombstone */
+		var tombstones = false
+		/* records per pull page */
+		var page = Int.MAX_VALUE
+		/* 409 to a cursor after the last revision; [headRev]: what the head says, when not the truth */
+		var cursorAhead = false
+		var headRev: Long? = null
 
 		override suspend fun upload(path: String, bytes: ByteArray, mime: String, sha256: String): SyncTransport.Reply {
 			val uid = path.substringAfter("files/")
@@ -77,7 +84,7 @@ class SyncEngineTest {
 		override suspend fun send(method: String, path: String, body: String?): SyncTransport.Reply {
 			if (revoked) return SyncTransport.Reply(401, """{"error":"revoked"}""")
 			incompatible?.let { return SyncTransport.Reply(426, """{"error":"$it","server":"2.0.0","schema":4,"minSchema":2}""") }
-			if (path == "sync/head") return SyncTransport.Reply(200, """{"rev":$rev,"serverTime":0,"filesMaxMb":1}""")
+			if (path == "sync/head") return SyncTransport.Reply(200, """{"rev":${headRev ?: rev},"serverTime":0,"filesMaxMb":1}""")
 			val out: JsonObject = if (path == "sync/push") {
 				val changes = Json.parseToJsonElement(body!!).jsonObject["changes"]!!.jsonArray.map { it.jsonObject }
 				JsonObject(
@@ -87,6 +94,8 @@ class SyncEngineTest {
 							changes.map { c ->
 								val type = c["type"]!!.jsonPrimitive.content
 								val uid = c["uid"]!!.jsonPrimitive.content
+								if (tombstones && records[type to uid]?.deleted == true)
+									return@map JsonObject(mapOf("uid" to JsonPrimitive(uid), "status" to JsonPrimitive("conflict"), "record" to wire(type, uid, records.getValue(type to uid))))
 								if (uid in refuse)
 									return@map JsonObject(mapOf("uid" to JsonPrimitive(uid), "status" to JsonPrimitive("error"), "error" to JsonPrimitive("forbidden")))
 								/* as ActivityTrack Web: a new entry needs its required fields, and the external key is unique with the company */
@@ -113,12 +122,15 @@ class SyncEngineTest {
 				)
 			} else {
 				val cursor = path.substringAfter("cursor=").substringBefore('&').toLong()
-				val newer = records.entries.filter { it.value.rev > cursor }.sortedBy { it.value.rev }
+				if (cursorAhead && cursor > rev) return SyncTransport.Reply(409, """{"error":"cursor_ahead","rev":$rev}""")
+				val all = records.entries.filter { it.value.rev > cursor }.sortedBy { it.value.rev }
+				val newer = all.take(page)
+				val more = newer.size < all.size
 				JsonObject(
 					mapOf(
 						"serverTime" to JsonPrimitive(0),
-						"cursor" to JsonPrimitive(rev),
-						"more" to JsonPrimitive(false),
+						"cursor" to JsonPrimitive(if (more) newer.last().value.rev else rev),
+						"more" to JsonPrimitive(more),
 						"records" to JsonArray(newer.map { (k, r) -> wire(k.first, k.second, r) }),
 						"gone" to JsonArray(gone.map { (t, u) -> JsonObject(mapOf("type" to JsonPrimitive(t), "uid" to JsonPrimitive(u))) }),
 					),
@@ -897,5 +909,270 @@ class SyncEngineTest {
 		server.incompatible = null
 		sync(a)
 		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_change"))
+	}
+
+	/* a tombstone of the server, as a delete made on the web */
+	private fun deleteThere(type: String, uid: String) = server.records.getValue(type to uid).let { it.deleted = true; it.rev = ++server.rev }
+
+	private fun segment(p: Phone, entry: String, start: Long, end: Long?, planned: Boolean = false): String {
+		val uid = SyncIds.random()
+		p.sql.exec(
+			"INSERT INTO segment (entry_id, kind, start_utc_ms, end_utc_ms, zone_id, source, uid, planned) VALUES ((SELECT id FROM time_entry WHERE uid = ?), 'WORK', ?, ?, 'Europe/Rome', 'MANUAL', ?, ?)",
+			entry, start, end, uid, if (planned) 1 else 0,
+		)
+		return uid
+	}
+
+	/* issue #199: master data in use deleted on the server (a foreign key refused the delete, and every later sync stopped there) */
+	@Test
+	fun masterDataInUseDeletedOnTheServerStaysArchived() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		val e = entry(a, acme, "Patching")
+		val client = SyncIds.random()
+		a.sql.exec("INSERT INTO client (company_id, name, archived, uid, central) VALUES (1, 'Rossi', 0, ?, 1)", client)
+		val contact = SyncIds.random()
+		a.sql.exec("INSERT INTO contact (client_id, name, uid) VALUES (1, 'Anna', ?)", contact)
+		val role = SyncIds.random()
+		a.sql.exec("INSERT INTO role (name, archived, uid) VALUES ('Tecnico', 0, ?)", role)
+		a.sql.exec("UPDATE time_entry SET client_id = 1, role_id = 1, contact_id = 1")
+		sync(a)
+		for ((t, u) in listOf("contact" to contact, "client" to client, "role" to role, "company" to acme)) deleteThere(t, u)
+		server.put("company", SyncIds.random(), mapOf("name" to JsonPrimitive("Beta"), "archived" to JsonPrimitive(false)))
+		assertEquals(emptyList(), sync(a).errors)
+		assertEquals(server.rev, a.one("SELECT cursor FROM sync_state"))
+		assertEquals(1L, a.one("SELECT COUNT(*) FROM company WHERE name = 'Beta'"))
+		assertEquals(listOf(listOf<Any?>(1L, 1L, 1L, 1L)), a.sql.rows("SELECT company_id, client_id, role_id, contact_id FROM time_entry WHERE uid = ?", e))
+		for (t in listOf("company", "client", "role"))
+			assertEquals(1L, a.one("SELECT archived FROM $t WHERE uid IN (?, ?, ?)", acme, client, role), t)
+		assertEquals(0L, a.one("SELECT central FROM client"))
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_shadow WHERE type IN ('client', 'role', 'contact')"))
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_change"))
+		/* the answer to a push is the tombstone: the same */
+		a.sql.exec("UPDATE company SET archived = 0, color = 5 WHERE uid = ?", acme)
+		server.tombstones = true
+		sync(a)
+		assertEquals(1L, a.one("SELECT archived FROM company WHERE uid = ?", acme))
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_change"))
+	}
+
+	/* what used it goes in the same pull, after it: it goes too */
+	@Test
+	fun masterDataDeletedBeforeWhatUsedItGoesInTheEnd() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		val e = entry(a, acme, "Patching")
+		sync(a)
+		deleteThere("company", acme)
+		deleteThere("entry", e)
+		sync(a)
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM company"))
+	}
+
+	/* issue #199: a first sync cut by the network never sent what the phone had */
+	@Test
+	fun aFirstSyncInterruptedStartsAgain() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		entry(a, acme, "Patching")
+		val broken = object : SyncTransport by server {
+			override suspend fun send(method: String, path: String, body: String?): SyncTransport.Reply = throw java.io.IOException("Unable to resolve host")
+		}
+		assertFailsWith<java.io.IOException> { runBlocking { SyncEngine(a.db, broken).sync() } }
+		assertEquals("network: Unable to resolve host", a.one("SELECT last_error FROM sync_state"))
+		/* and cut again after the pull: the seed is there, the push is not */
+		val half = object : SyncTransport by server {
+			override suspend fun send(method: String, path: String, body: String?): SyncTransport.Reply =
+				if (path == "sync/push") throw java.io.IOException("cut") else server.send(method, path, body)
+		}
+		assertFailsWith<java.io.IOException> { runBlocking { SyncEngine(a.db, half).sync() } }
+		assertEquals(2, sync(a).pushed)
+		assertEquals(2, server.records.size)
+		assertEquals(null, a.one("SELECT last_error FROM sync_state"))
+	}
+
+	/* a pairing renewed with the same server and user (SyncDao.resumeServer): the changes not sent win over the server's older values */
+	@Test
+	fun theFirstSyncKeepsChangesNotSentYet() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		val e = entry(a, acme, "Patching")
+		sync(a)
+		a.sql.exec("UPDATE time_entry SET activity = 'here' WHERE uid = ?", e)
+		server.records.getValue("entry" to e).let { it.fields["notes"] = JsonPrimitive("there"); it.rev = ++server.rev }
+		a.sql.exec("UPDATE sync_state SET cursor = 0, last_sync_utc_ms = NULL")
+		a.sql.exec("DELETE FROM sync_shadow WHERE NOT EXISTS (SELECT 1 FROM sync_change c WHERE c.type = sync_shadow.type AND c.uid = sync_shadow.uid)")
+		sync(a)
+		assertEquals(listOf(listOf<Any?>("here", "there")), a.sql.rows("SELECT activity, notes FROM time_entry"))
+		assertEquals(JsonPrimitive("here"), server.records["entry" to e]!!.fields["activity"])
+		/* the server emptied meanwhile: the whole record goes up, not the field changed */
+		a.sql.exec("UPDATE time_entry SET activity = 'again' WHERE uid = ?", e)
+		a.sql.exec("UPDATE sync_state SET cursor = 0, last_sync_utc_ms = NULL")
+		server.records.clear()
+		assertEquals(emptyList(), sync(a).errors)
+		assertEquals(a.records.read("entry", e)!!["createdUtcMs"], server.records["entry" to e]!!.fields["createdUtcMs"])
+	}
+
+	/* issue #199: an unexpected failure is named, whatever it is */
+	@Test
+	fun anUnexpectedFailureIsRecorded() {
+		val a = phone()
+		company(a, "Acme")
+		val odd = object : SyncTransport by server {
+			override suspend fun send(method: String, path: String, body: String?): SyncTransport.Reply = throw IllegalStateException("odd")
+		}
+		assertFailsWith<IllegalStateException> { runBlocking { SyncEngine(a.db, odd).sync() } }
+		assertEquals("IllegalStateException: odd", a.one("SELECT last_error FROM sync_state"))
+	}
+
+	/* the answer to a push names a record this phone does not have: an error of that record, the sync goes on */
+	@Test
+	fun anAnswerThatCannotBeStoredIsAnError() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		val e = entry(a, acme, "Patching")
+		sync(a)
+		server.records.getValue("entry" to e).fields["clientUid"] = JsonPrimitive(SyncIds.random())
+		a.sql.exec("UPDATE time_entry SET notes = 'x' WHERE uid = ?", e)
+		company(a, "Beta")
+		assertTrue(sync(a).errors.isNotEmpty())
+		assertEquals(1L, a.one("SELECT COUNT(*) FROM sync_error WHERE uid = ?", e))
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_change"))
+		assertEquals("x", a.one("SELECT notes FROM time_entry WHERE uid = ?", e))
+		assertTrue(server.records.values.any { it.fields["name"] == JsonPrimitive("Beta") })
+	}
+
+	/* the client comes a page after the activity that names it */
+	@Test
+	fun aRecordWaitsForWhatItNeedsAcrossPages() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		val e = entry(a, acme, "Patching")
+		sync(a)
+		server.records.getValue("company" to acme).rev = ++server.rev
+		server.page = 1
+		val b = phone()
+		assertEquals(emptyList(), sync(b).errors)
+		assertEquals(1L, b.one("SELECT COUNT(*) FROM time_entry WHERE uid = ?", e))
+	}
+
+	/* issue #199, P2: the server restored from a backup gets back what it lost, and its old values do not come here */
+	@Test
+	fun aServerRestoredFromABackupGetsEverythingBack() {
+		for (answers409 in listOf(true, false)) {
+			server.records.clear()
+			server.rev = 0
+			val a = phone()
+			val acme = company(a, "Acme")
+			val e = entry(a, acme, "Patching")
+			sync(a)
+			val old = server.records.getValue("entry" to e).fields.toMap()
+			val rev = server.rev
+			a.sql.exec("UPDATE time_entry SET activity = 'more', notes = 'work' WHERE uid = ?", e)
+			val later = entry(a, acme, "later")
+			val s = segment(a, later, 0, 1000)
+			sync(a)
+			/* restored: the record as it was, the later ones unknown, the revision back */
+			server.records.remove("entry" to later)
+			server.records.remove("segment" to s)
+			server.put("entry", e, old)
+			server.rev = rev
+			server.records.getValue("entry" to e).rev = rev
+			server.cursorAhead = answers409
+			/* seen only at the pull: the head was asked before */
+			if (answers409) server.headRev = 1_000
+			a.sql.exec("UPDATE time_entry SET locality = 'Roma' WHERE uid = ?", later)
+			val gone = segment(a, later, 5000, 6000)
+			a.sql.exec("DELETE FROM segment WHERE uid = ?", gone)
+			val r = sync(a)
+			server.headRev = null
+			assertEquals("more", a.one("SELECT activity FROM time_entry WHERE uid = ?", e))
+			assertEquals(JsonPrimitive("work"), server.records["entry" to e]!!.fields["notes"])
+			assertEquals(JsonPrimitive("Roma"), server.records["entry" to later]!!.fields["locality"])
+			assertEquals(false, server.records["segment" to s]!!.deleted)
+			assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_change"), r.errors.toString())
+			assertTrue(a.one("SELECT cursor FROM sync_state") as Long <= server.rev)
+		}
+	}
+
+	/* issue #199, P6: a to-do given to someone else after it was started here offline */
+	@Test
+	fun workStartedOnAReassignedToDoIsKept() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		val e = entry(a, acme, "Patching")
+		a.sql.exec("UPDATE time_entry SET status = 'TODO', external_key = 'K1' WHERE uid = ?", e)
+		val plan = segment(a, e, 0, 1000, planned = true)
+		sync(a)
+		a.sql.exec("DELETE FROM segment WHERE uid = ?", plan)
+		a.sql.exec("UPDATE time_entry SET status = 'RUNNING', mode = 'WORK' WHERE uid = ?", e)
+		val s = segment(a, e, 0, null)
+		/* reassigned meanwhile: the records are no longer this user's, the children first */
+		server.refuse += listOf(e, plan, s)
+		server.gone += listOf("segment" to plan, "entry" to e)
+		server.records.remove("entry" to e)
+		server.records.remove("segment" to plan)
+		sync(a)
+		val kept = a.one("SELECT uid FROM time_entry") as String
+		assertTrue(kept != e)
+		assertEquals(1L, a.one("SELECT COUNT(*) FROM segment WHERE planned = 0 AND uid != ?", s))
+		assertEquals(JsonPrimitive("RUNNING"), server.records["entry" to kept]!!.fields["status"])
+		assertEquals(JsonPrimitive(kept), server.records.entries.single { it.key.first == "segment" }.value.fields["entryUid"])
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_change"))
+		assertEquals(emptyList(), sync(a).errors)
+		assertEquals(1L, a.one("SELECT COUNT(*) FROM time_entry"))
+	}
+
+	/* without work of this phone it goes, as before */
+	@Test
+	fun aReassignedToDoWithoutWorkGoes() {
+		val a = phone()
+		val e = entry(a, company(a, "Acme"), "Patching")
+		sync(a)
+		a.sql.exec("UPDATE time_entry SET notes = 'x' WHERE uid = ?", e)
+		server.refuse += e
+		server.gone += "entry" to e
+		sync(a)
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM time_entry"))
+		assertEquals(0L, a.one("SELECT COUNT(*) FROM sync_change"))
+	}
+
+	/* P1: the server marks an entry whose open segment it ended; nothing overlaps, the mark must reach the user */
+	@Test
+	fun theServersMarkToReviewStaysUntilTheSegmentsAreChanged() {
+		val a = phone()
+		val e = entry(a, company(a, "Acme"), "Patching")
+		val s = segment(a, e, 0, 1000)
+		sync(a)
+		server.records.getValue("entry" to e).let { it.fields["needsReview"] = JsonPrimitive(true); it.rev = ++server.rev }
+		sync(a)
+		sync(a)
+		assertEquals(1L, a.one("SELECT needs_review FROM time_entry"))
+		a.sql.exec("UPDATE segment SET end_utc_ms = 2000 WHERE uid = ?", s)
+		sync(a)
+		assertEquals(0L, a.one("SELECT needs_review FROM time_entry"))
+		assertEquals(JsonPrimitive(false), server.records["entry" to e]!!.fields["needsReview"])
+	}
+
+	/* more changes refused than a push holds: those after them go all the same */
+	@Test
+	fun refusedChangesDoNotKeepTheOthersWaiting() {
+		val a = phone()
+		sync(a)
+		repeat(500) { server.refuse += company(a, "No $it") }
+		val yes = company(a, "Yes")
+		sync(a)
+		assertTrue("company" to yes in server.records)
+	}
+
+	@Test
+	fun discardNeverFailsOnMasterDataInUse() {
+		val a = phone()
+		val acme = company(a, "Acme")
+		server.refuse += acme
+		entry(a, acme, "Patching")
+		sync(a)
+		assertEquals(false, runBlocking { a.db.run { it.discard("company", acme) } })
+		assertEquals(1L, a.one("SELECT COUNT(*) FROM time_entry"))
 	}
 }

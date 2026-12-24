@@ -82,13 +82,13 @@ class SyncStore(
 		}
 	}
 
-	/* the changes to push, in the log's order; [only]: just those of these records (the realignment's first push, issue #176) */
-	fun pending(limit: Int, only: Set<Pair<String, String>>? = null): List<Pending> = db.rows(
+	/* the changes to push, in the log's order; [only]: just those of these records (the realignment's first push, issue #176); not those in [except] */
+	fun pending(limit: Int, only: Set<Pair<String, String>>? = null, except: Set<Pair<String, String>> = emptySet()): List<Pending> = db.rows(
 		"SELECT c.type, c.uid, (SELECT op FROM sync_change l WHERE l.type = c.type AND l.uid = c.uid ORDER BY seq DESC LIMIT 1), " +
 			"MAX(c.changed_utc_ms), MAX(c.seq) FROM sync_change c GROUP BY c.type, c.uid ORDER BY MIN(c.seq)" + (if (only == null) " LIMIT ?" else ""),
-		*(if (only == null) arrayOf<Any?>(limit) else emptyArray()),
+		*(if (only == null) arrayOf<Any?>(limit.toLong() + except.size) else emptyArray()),
 	).map { Pending(it[0] as String, it[1] as String, it[2] as String, it[3] as Long, it[4] as Long) }
-		.let { all -> if (only == null) all else all.filter { (it.type to it.uid) in only }.take(limit) }
+		.filter { (it.type to it.uid).let { r -> r !in except && (only == null || r in only) } }.take(limit)
 
 	fun shadow(type: String, uid: String): JsonObject? =
 		db.rows("SELECT json FROM sync_shadow WHERE type = ? AND uid = ?", type, uid).firstOrNull()?.let { Json.parseToJsonElement(it[0] as String).jsonObject }
@@ -159,12 +159,19 @@ class SyncStore(
 		val shadow = shadow(type, uid)
 		if (shadow == null && holdsWork(type, uid))
 			return false
-		applying {
-			try {
-				if (shadow != null) records.write(type, uid, shadow) else records.delete(type, uid)
-			} catch (e: SyncRecords.UnknownRef) {
-				records.delete(type, uid)
-			}
+		/* nor master data other records here still use */
+		if (shadow == null && inUse(type, uid))
+			return false
+		try {
+			applying { if (shadow != null) records.write(type, uid, shadow) else records.delete(type, uid) }
+		} catch (e: SyncRecords.UnknownRef) {
+			/* the server's version points at a record this phone does not have */
+			if (holdsWork(type, uid) || inUse(type, uid))
+				return false
+			applying { records.delete(type, uid) }
+		} catch (e: RuntimeException) {
+			/* a name taken here since: the change stays */
+			return false
 		}
 		dropChanges(type, uid)
 		db.exec("DELETE FROM sync_error WHERE type = ? AND uid = ?", type, uid)
@@ -180,16 +187,19 @@ class SyncStore(
 		else -> false
 	}
 
+	/* Entries whose segments overlap after a merge are marked to review (issue #119, SYNC.md §11); the mark is synced. */
+	fun review() = db.exec("UPDATE time_entry SET needs_review = 1 WHERE needs_review = 0 AND id IN ($OVERLAPPING)")
+
 	/*
-	 * Entries whose segments overlap after a merge are marked to review, and
-	 * unmarked once fixed (issue #119, SYNC.md §11); the mark is synced.
+	 * Before the push: an entry whose segments were corrected here and no
+	 * longer overlap loses the mark. Not the others: the server marks also
+	 * an entry whose open segment it ended itself while merging (issue
+	 * #199), which has no overlap and is for the user to look at.
 	 */
-	fun review() {
-		val overlap = "SELECT DISTINCT a.entry_id FROM segment a JOIN segment b ON a.entry_id = b.entry_id AND a.id < b.id " +
-			"WHERE a.start_utc_ms < coalesce(b.end_utc_ms, 9000000000000000000) AND b.start_utc_ms < coalesce(a.end_utc_ms, 9000000000000000000)"
-		db.exec("UPDATE time_entry SET needs_review = 1 WHERE needs_review = 0 AND id IN ($overlap)")
-		db.exec("UPDATE time_entry SET needs_review = 0 WHERE needs_review = 1 AND id NOT IN ($overlap)")
-	}
+	fun reviewed() = db.exec(
+		"UPDATE time_entry SET needs_review = 0 WHERE needs_review = 1 AND id NOT IN ($OVERLAPPING) " +
+			"AND id IN (SELECT s.entry_id FROM segment s JOIN sync_change c ON c.type = 'segment' AND c.uid = s.uid)",
+	)
 
 	/* nothing to send for [p]: its log rows go */
 	fun skip(p: Pending) = dropChanges(p.type, p.uid, p.maxSeq)
@@ -206,18 +216,30 @@ class SyncStore(
 		}
 		val record = result["record"]?.takeIf { it !is JsonNull }?.jsonObject
 		if (record == null || record["deleted"]?.jsonPrimitive?.booleanOrNull == true) {
-			if (record != null) applying { records.delete(p.type, p.uid) }
+			if (record != null) remove(p.type, p.uid)
 			dropShadow(p.type, p.uid)
 			dropChanges(p.type, p.uid)
 			return null
 		}
 		val fields = record["fields"]?.jsonObject ?: return "${p.type} ${p.uid}: answer without fields"
 		/* edited again while the push travelled: keep the new values, push them next */
-		if (!hasChanges(p.type, p.uid, p.maxSeq)) applying { records.write(p.type, p.uid, fields) }
+		var error: String? = null
+		if (!hasChanges(p.type, p.uid, p.maxSeq))
+			try {
+				applying { records.write(p.type, p.uid, fields) }
+			} catch (e: SyncRecords.UnknownRef) {
+				error = e.message
+			} catch (e: RuntimeException) {
+				/* a constraint, a bad value: the change was taken, only the answer cannot be stored; the pull brings it again */
+				error = e.message.orEmpty()
+			}
 		applying { markCentral(p.type, p.uid, record) }
 		putShadow(p.type, p.uid, fields)
 		dropChanges(p.type, p.uid, p.maxSeq)
-		return null
+		return error?.let {
+			recordError(p.type, p.uid, it)
+			"${p.type} ${p.uid}: $it"
+		}
 	}
 
 	/* a pulled record; returns an error text when it cannot be applied (it is skipped) */
@@ -250,6 +272,9 @@ class SyncStore(
 				markCentral(type, uid, record)
 			}
 			putShadow(type, uid, fields)
+			/* it may have failed earlier in this pull; a refused change of it still waiting keeps its error */
+			if (!hasChanges(type, uid))
+				db.exec("DELETE FROM sync_error WHERE type = ? AND uid = ?", type, uid)
 			null
 		} catch (e: SyncRecords.UnknownRef) {
 			"$type $uid: ${e.message}"
@@ -269,9 +294,104 @@ class SyncStore(
 	fun gone(type: String, uid: String) {
 		if (type !in SyncMapping.byType) return
 		strike(type, uid)
-		applying { records.delete(type, uid) }
+		remove(type, uid)
 		dropShadow(type, uid)
 		dropChanges(type, uid)
+		if (type == "entry") forgetChildren(uid)
+	}
+
+	/* the records [gone] had to keep because others still use them: the caller tries again once the pull is complete */
+	val kept = ArrayList<Pair<String, String>>()
+
+	/*
+	 * Removes a record, without echo. Master data that other records of this
+	 * phone still use (deleted on the server all the same, or before what
+	 * uses it arrives) stays, archived where it can be: the foreign keys
+	 * would refuse the delete, or empty the field of the work that names it
+	 * (issue #199). The server no longer has it, so it is the user's own.
+	 */
+	private fun remove(type: String, uid: String) {
+		if (!inUse(type, uid)) {
+			applying { records.delete(type, uid) }
+			return
+		}
+		val t = SyncMapping.byType.getValue(type)
+		val archived = if ("archived" in t.byName) ", archived = 1" else ""
+		applying { db.exec("UPDATE `${t.table}` SET central = 0$archived WHERE uid = ?", uid) }
+		kept += type to uid
+	}
+
+	/* master data (or something under it) that a record of another kind points at; the plugins' lists do not count */
+	private fun inUse(type: String, uid: String): Boolean {
+		if (type !in WITH_CENTRAL) return false
+		val id = db.rows("SELECT id FROM `${SyncMapping.byType.getValue(type).table}` WHERE uid = ?", uid).firstOrNull()?.get(0) ?: return false
+		for (other in SyncMapping.TYPES) for (f in other.fields) {
+			if (f.kind != WireKind.REF || f.ref != type || other.type == "remoteItem") continue
+			if (other.parent != f.name) {
+				if (db.rows("SELECT 1 FROM `${other.table}` WHERE `${f.column}` = ? LIMIT 1", id).isNotEmpty()) return true
+			} else if (db.rows("SELECT uid FROM `${other.table}` WHERE `${f.column}` = ?", id).any { inUse(other.type, it[0] as String) }) {
+				return true
+			}
+		}
+		return false
+	}
+
+	/* what hung from an activity that is gone and was already deleted here: that delete concerns nobody any more */
+	private fun forgetChildren(entryUid: String) {
+		for (r in db.rows("SELECT type, uid FROM sync_shadow WHERE json LIKE ?", "%\"entryUid\":\"$entryUid\"%")) {
+			val (type, uid) = r[0] as String to r[1] as String
+			if (SyncMapping.byType[type]?.parent != "entryUid") continue
+			dropShadow(type, uid)
+			dropChanges(type, uid)
+		}
+	}
+
+	/*
+	 * An activity no longer this user's (its to-do was given to someone else)
+	 * that was worked on here before knowing it: real segments not sent yet.
+	 * The work is kept as a new activity of this user: it and what hangs from
+	 * it get new uids and are logged as new records, the old uid is the other
+	 * user's and is forgotten (issue #199). False: no such work.
+	 */
+	fun keepWork(uid: String): Boolean {
+		val id = db.rows("SELECT id FROM time_entry WHERE uid = ?", uid).firstOrNull()?.get(0) ?: return false
+		if (db.rows("SELECT uid FROM segment WHERE entry_id = ? AND planned = 0", id).none { hasChanges("segment", it[0] as String) })
+			return false
+		val renewed = ArrayList<Pair<String, String>>()
+		applying {
+			/* a file that never came down here cannot be sent under another uid */
+			db.exec("DELETE FROM attachment WHERE entry_id = ? AND rel_path = ''", id)
+			db.exec("UPDATE attachment SET has_file = 0 WHERE entry_id = ?", id)
+			for ((type, old) in listOf("entry" to uid) + childrenOf(uid)) {
+				val new = SyncIds.random()
+				db.exec("UPDATE `${SyncMapping.byType.getValue(type).table}` SET uid = ? WHERE uid = ?", new, old)
+				dropShadow(type, old)
+				dropChanges(type, old)
+				db.exec("DELETE FROM sync_error WHERE type = ? AND uid = ?", type, old)
+				renewed += type to new
+			}
+		}
+		strike("entry", uid)
+		forgetChildren(uid)
+		renewed.forEach { (type, new) -> log(type, new, "upsert") }
+		return true
+	}
+
+	/*
+	 * The server's revision is behind this phone's cursor: it was restored
+	 * from a backup and lacks what was synced since (issue #199). What it is
+	 * known to have is forgotten and everything here is logged again, so the
+	 * pull that follows overwrites nothing and what the server lost goes up.
+	 * A delete not sent yet stays a delete.
+	 */
+	fun restart() {
+		val deleted = pending(Int.MAX_VALUE).filter { it.op == "delete" }.map { it.type to it.uid }.toSet()
+		for (r in db.rows("SELECT type, uid FROM sync_shadow"))
+			if ((r[0] as String to r[1] as String) !in deleted) dropShadow(r[0] as String, r[1] as String)
+		for (r in db.rows("SELECT DISTINCT type, uid FROM sync_change"))
+			if ((r[0] as String to r[1] as String) !in deleted) dropChanges(r[0] as String, r[1] as String)
+		setCursor(0)
+		seed()
 	}
 
 	/*
@@ -575,6 +695,10 @@ class SyncStore(
 	}
 
 	private companion object {
+		/* the entries with two segments over the same time */
+		const val OVERLAPPING = "SELECT DISTINCT a.entry_id FROM segment a JOIN segment b ON a.entry_id = b.entry_id AND a.id < b.id " +
+			"WHERE a.start_utc_ms < coalesce(b.end_utc_ms, 9000000000000000000) AND b.start_utc_ms < coalesce(a.end_utc_ms, 9000000000000000000)"
+
 		/* master data that can be central (issue #115) */
 		val WITH_CENTRAL = setOf("company", "companySite", "client", "clientSite", "contact", "role", "tag", "preset", "material")
 

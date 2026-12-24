@@ -33,6 +33,11 @@ class SyncRepository(private val db: ActivityTrackDatabase) : SyncDb {
 
 	suspend fun forgetServer() = dao.forgetServer()
 
+	/* the same server and user again: what was not sent yet is kept (issue #199) */
+	suspend fun resumeServer(url: String) = dao.resumeServer(url)
+
+	suspend fun detachServer() = dao.detachServer()
+
 	/* one transaction of the engine, on the connection Room uses (its flows see the writes) */
 	override suspend fun <T> run(block: (SyncStore) -> T): T = withContext(Dispatchers.IO) {
 		db.runInTransaction<T> { block(SyncStore(ActivityTrackDatabase.SupportSql(db.openHelper.writableDatabase), canEditCentral = canEditCentral)) }

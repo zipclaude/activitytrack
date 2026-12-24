@@ -882,4 +882,5 @@ Sent: %5$d, updated: %6$d, deleted: %7$d</string>
   <string name="about_source">Source code</string>
   <string name="about_licences">Licences</string>
   <string name="about_third_party">Components of other authors</string>
+  <string name="sync_token_lost">The key of the pairing can no longer be read on this phone: pair it again. The data stay here and sync after that.</string>
 </resources>

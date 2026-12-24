@@ -871,4 +871,5 @@ Enviadas: %5$d, actualizadas: %6$d, borradas: %7$d</string>
   <string name="about_source">Código fuente</string>
   <string name="about_licences">Licencias</string>
   <string name="about_third_party">Componentes de otros autores</string>
+  <string name="sync_token_lost">La clave de la vinculación ya no se puede leer en este teléfono: vuelve a vincularlo. Los datos se quedan aquí y se sincronizan después.</string>
 </resources>

@@ -55,6 +55,9 @@ class SyncIncompatible(val code: String) : Exception(code) {
 	}
 }
 
+/* the pull's cursor is after the server's last revision (409): the server was restored from a backup */
+private class CursorAhead : Exception("cursor_ahead")
+
 /*
  * One sync with ActivityTrack Web (issue #114, server SYNC.md §5, §7): the
  * first time a full pull, adoption and the push of everything the phone
@@ -79,8 +82,8 @@ class SyncEngine(
 	suspend fun sync(): Result {
 		val errors = ArrayList<String>()
 		var offset = 0L
+		var pulled = 0
 		try {
-			var pulled = 0
 			db.run { it.clearErrors() }
 			/*
 			 * The first sync, or the first after a migration of the data (the
@@ -91,7 +94,16 @@ class SyncEngine(
 			 * for those the migration kept their shadows in wire 3, so only the
 			 * fields changed here win).
 			 */
-			val state = db.run { it.state() }
+			var state = db.run { it.state() }
+			val head = call("GET", "sync/head")
+			val rev = head["rev"]?.jsonPrimitive?.longOrNull
+			if (rev != null && rev < state.cursor) {
+				/* restored from a backup: before any push, whose answers would bring its old values */
+				restart(state)
+				state = db.run { it.state() }
+				if (state.lastSyncUtcMs != null && !state.realign)
+					pulled += pull(errors) { offset = it }
+			}
 			var dropped = emptyList<String>()
 			var first = emptySet<Pair<String, String>>()
 			if (state.realign) {
@@ -100,19 +112,42 @@ class SyncEngine(
 				pulled += r.pulled
 				dropped = r.dropped
 				first = r.first
-			} else if (!state.enabled) {
-				db.run { it.enable() }
+			} else if (!state.enabled || state.lastSyncUtcMs == null) {
+				/*
+				 * The first sync, or the first one again when it did not get to
+				 * the end (issue #199): changes made meanwhile are kept, whole
+				 * when the server does not have the record.
+				 */
+				db.run {
+					it.enable()
+					it.setCursor(0)
+					it.realignBegin()
+				}
 				pull(errors) { offset = it }.also { pulled += it }
-				db.run { it.seed(); it.realigned() }
+				db.run {
+					it.unsentBases()
+					it.seed()
+					it.realigned()
+				}
 			}
 			var pushed = 0
 			/* the deletes and key removals of the realignment first: the server's unique key never refuses what follows */
 			if (first.isNotEmpty())
 				pushed += push(errors, first) { offset = it }
 			/* a pull may log changes of its own (adoption): they go out in the same sync */
-			for (round in 1..3) {
+			db.run { it.reviewed() }
+			var restarted = false
+			for (round in 1..4) {
 				val out = push(errors) { offset = it }
-				val came = pull(errors) { offset = it }
+				val came = try {
+					pull(errors) { offset = it }
+				} catch (e: CursorAhead) {
+					if (restarted) throw SyncFailed("HTTP 409 on sync/pull")
+					restarted = true
+					restart(state)
+					pulled += pull(errors) { offset = it }
+					continue
+				}
 				pushed += out
 				pulled += came
 				/* a merge may leave overlapping segments: the mark travels too */
@@ -120,8 +155,12 @@ class SyncEngine(
 				/* only refused changes left: another round would send them again */
 				if (db.run { it.pending(1).isEmpty() } || (out == 0 && came == 0)) break
 			}
-			files?.let { transferFiles(it, errors) }
+			/* the data are through, whatever happens to the files */
 			db.run { it.finished(offset, errors.firstOrNull()) }
+			files?.let {
+				transferFiles(it, (head["filesMaxMb"]?.jsonPrimitive?.longOrNull ?: 25L) * 1024 * 1024, errors)
+				db.run { store -> store.finished(offset, errors.firstOrNull()) }
+			}
 			return Result(pushed, pulled, errors, dropped)
 		} catch (e: SyncRevoked) {
 			db.run { it.failed("revoked") }
@@ -132,13 +171,32 @@ class SyncEngine(
 		} catch (e: SyncFailed) {
 			db.run { it.failed(e.message ?: "error") }
 			throw e
+		} catch (e: CursorAhead) {
+			/* while realigning: from the start at the next sync */
+			db.run {
+				it.setCursor(0)
+				it.failed("HTTP 409 on sync/pull")
+			}
+			throw SyncFailed("HTTP 409 on sync/pull")
+		} catch (e: java.util.concurrent.CancellationException) {
+			throw e
+		} catch (e: Exception) {
+			/* the network, or a defect: never a sync that stops without saying why (issue #199) */
+			db.run { it.failed(if (e is java.io.IOException) "network: ${e.message}" else "${e.javaClass.simpleName}: ${e.message}") }
+			throw e
 		}
+	}
+
+	/* the server lost its latest revisions: everything here is sent again; a sync not finished yet just starts over */
+	private suspend fun restart(state: SyncStore.State) = db.run {
+		if (state.realign || state.lastSyncUtcMs == null) it.setCursor(0) else it.restart()
 	}
 
 	private suspend fun call(method: String, path: String, body: String? = null): JsonObject {
 		val reply = server.send(method, path, body)
 		if (reply.status == 401) throw SyncRevoked()
 		if (reply.status == 426) throw SyncIncompatible.of(reply.body)
+		if (reply.status == 409 && path.startsWith("sync/pull")) throw CursorAhead()
 		if (reply.status != 200) throw SyncFailed("HTTP ${reply.status} on $path")
 		return runCatching { json.parseToJsonElement(reply.body).jsonObject }.getOrNull() ?: throw SyncFailed("bad answer on $path")
 	}
@@ -148,10 +206,20 @@ class SyncEngine(
 	/* pushes every pending change ([only]: of those records), 500 at a time; returns how many the server took */
 	private suspend fun push(errors: MutableList<String>, only: Set<Pair<String, String>>? = null, offset: (Long) -> Unit): Int {
 		var taken = 0
+		/* refused in this push: they stay in the log and do not keep the ones after them waiting */
+		val refused = HashSet<Pair<String, String>>()
 		repeat(MAX_ROUNDS) {
 			val batch = db.run { store ->
-				store.pending(BATCH, only).mapNotNull { p ->
-					val change = store.change(p)
+				store.pending(BATCH, only, refused).mapNotNull { p ->
+					val change = try {
+						store.change(p)
+					} catch (e: RuntimeException) {
+						/* a value here that cannot travel: an error of that record, not of the sync */
+						store.recordError(p.type, p.uid, e.message.orEmpty())
+						errors += "${p.type} ${p.uid}: ${e.message}"
+						refused += p.type to p.uid
+						return@mapNotNull null
+					}
 					if (change == null) store.skip(p)
 					change?.let { p to it }
 				}
@@ -162,49 +230,80 @@ class SyncEngine(
 			offsetOf(answer)?.let(offset)
 			val results = answer["results"]?.jsonArray ?: throw SyncFailed("push answer without results")
 			if (results.size != batch.size) throw SyncFailed("push answer: ${results.size} results for ${batch.size} changes")
-			val failed = db.run { store -> batch.zip(results).mapNotNull { (b, r) -> store.pushed(b.first, r.jsonObject) } }
+			val failed = db.run { store ->
+				batch.zip(results).mapNotNull { (b, r) -> store.pushed(b.first, r.jsonObject)?.also { refused += b.first.type to b.first.uid } }
+			}
 			errors += failed
 			taken += batch.size - failed.size
-			/* only errors left: they stay in the log for the next sync */
-			if (failed.size == batch.size) return taken
 		}
 		return taken
 	}
 
-	/* pulls everything after the cursor; returns how many records came */
+	/* pulls everything after the cursor; returns how many records came or went */
 	private suspend fun pull(errors: MutableList<String>, offset: (Long) -> Unit): Int {
 		var count = 0
-		repeat(MAX_ROUNDS * 20) {
+		/* the records that point at one not here yet, tried again at every page: what they need may come in a later one */
+		var held = emptyList<Pair<JsonObject, String>>()
+		val kept = LinkedHashSet<Pair<String, String>>()
+		for (page in 1..MAX_ROUNDS * 20) {
 			val cursor = db.run { it.state().cursor }
 			val answer = call("GET", "sync/pull?cursor=$cursor&limit=$BATCH")
 			offsetOf(answer)?.let(offset)
 			val records = answer["records"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
 			val gone = answer["gone"]?.jsonArray?.map { it.jsonObject } ?: emptyList()
 			val next = answer["cursor"]?.jsonPrimitive?.longOrNull ?: throw SyncFailed("pull answer without cursor")
-			db.run { store ->
-				/* a record may point at one later in the page: retry while that helps */
-				var left = records
-				var failures = emptyList<String>()
+			held = db.run { store ->
+				/* a newer version of a record held replaces it */
+				val sent = (records + gone).map { it.id() }.toSet()
+				var left = held.map { it.first }.filter { it.id() !in sent } + records
+				var failures = emptyList<Pair<JsonObject, String>>()
 				while (left.isNotEmpty()) {
 					val failedNow = left.mapNotNull { r -> store.pulled(r)?.let { r to it } }
 					if (failedNow.size == left.size) {
-						failures = failedNow.map { it.second }
+						failures = failedNow
 						break
 					}
 					left = failedNow.map { it.first }
 				}
-				errors += failures
-				for (g in gone) {
-					val type = g["type"]?.jsonPrimitive?.contentOrNull ?: continue
-					val uid = g["uid"]?.jsonPrimitive?.contentOrNull ?: continue
-					store.gone(type, uid)
-				}
+				left(store, gone)
 				store.setCursor(next)
+				kept += store.kept
+				failures
 			}
-			count += records.size
-			if (answer["more"]?.jsonPrimitive?.booleanOrNull != true) return count
+			count += records.size + gone.size
+			if (answer["more"]?.jsonPrimitive?.booleanOrNull != true) break
+		}
+		db.run { store ->
+			for ((r, e) in held) {
+				errors += e
+				if (store.retryable(r)) store.recordError(r["type"]!!.jsonPrimitive.content, r["uid"]!!.jsonPrimitive.content, e.substringAfter(": "))
+			}
+			removeKept(store, kept)
 		}
 		return count
+	}
+
+	private fun JsonObject.id() = this["type"]?.jsonPrimitive?.contentOrNull to this["uid"]?.jsonPrimitive?.contentOrNull
+
+	/* the records no longer this user's: the activities first, so that work not sent yet is kept with what hangs from it */
+	private fun left(store: SyncStore, gone: List<JsonObject>) {
+		for (g in gone.sortedByDescending { it.id().first == "entry" }) {
+			val type = g.id().first ?: continue
+			val uid = g.id().second ?: continue
+			if (type == "entry" && store.keepWork(uid)) continue
+			store.gone(type, uid)
+		}
+	}
+
+	/* the master data kept because still used: once the pull is complete what used them may be gone too, or point elsewhere */
+	private fun removeKept(store: SyncStore, kept: Set<Pair<String, String>>) {
+		var left: Collection<Pair<String, String>> = kept
+		while (left.isNotEmpty()) {
+			store.kept.clear()
+			left.forEach { (type, uid) -> store.gone(type, uid) }
+			if (store.kept.size == left.size) return
+			left = store.kept.toList()
+		}
 	}
 
 	private class Realigned(val pulled: Int, val dropped: List<String>, val first: Set<Pair<String, String>>)
@@ -232,6 +331,7 @@ class SyncEngine(
 	private suspend fun realign(errors: MutableList<String>, offset: (Long) -> Unit): Realigned {
 		var cursor = db.run { it.realignBegin(); it.state().cursor }
 		val held = ArrayList<JsonObject>()
+		val kept = LinkedHashSet<Pair<String, String>>()
 		var count = 0
 		for (page in 1..MAX_ROUNDS * 20) {
 			val answer = call("GET", "sync/pull?cursor=$cursor&limit=$BATCH")
@@ -260,11 +360,8 @@ class SyncEngine(
 					}
 					left = failedNow
 				}
-				for (g in gone) {
-					val type = g["type"]?.jsonPrimitive?.contentOrNull ?: continue
-					val uid = g["uid"]?.jsonPrimitive?.contentOrNull ?: continue
-					store.gone(type, uid)
-				}
+				left(store, gone)
+				kept += store.kept
 				/* never past a record held aside */
 				store.setCursor(if (held.isEmpty()) next else safeCursor(held))
 			}
@@ -296,6 +393,7 @@ class SyncEngine(
 				failures += left.map { r -> store.pulled(r) ?: "${r["type"]} ${r["uid"]}: not applied" }
 				if (failures.isNotEmpty())
 					throw Unapplied(failures)
+				removeKept(store, kept)
 				store.unsentBases()
 				store.setCursor(top)
 				store.seed()
@@ -331,10 +429,17 @@ class SyncEngine(
 		(this["fields"] as? JsonObject)?.get(name)?.let { it as? JsonPrimitive }?.contentOrNull
 
 	/* uploads the files the server lacks, then (when allowed) downloads the ones this phone lacks */
-	private suspend fun transferFiles(files: SyncFiles, errors: MutableList<String>) {
-		val maxBytes = (runCatching { call("GET", "sync/head")["filesMaxMb"]?.jsonPrimitive?.longOrNull }.getOrNull() ?: 25L) * 1024 * 1024
+	private suspend fun transferFiles(files: SyncFiles, maxBytes: Long, errors: MutableList<String>) {
 		for (f in db.run { it.filesToUpload() }) {
-			val bytes = files.read(f.relPath)
+			val bytes = try {
+				files.read(f.relPath)
+			} catch (e: java.util.concurrent.CancellationException) {
+				throw e
+			} catch (e: Exception) {
+				errors += "attachment ${f.uid}: ${e.message}"
+				db.run { it.recordError("attachment", f.uid, e.message ?: "file not read") }
+				continue
+			}
 			if (bytes == null) {
 				errors += "attachment ${f.uid}: file missing here"
 				db.run { it.recordError("attachment", f.uid, "file missing here") }
@@ -373,7 +478,16 @@ class SyncEngine(
 				continue
 			}
 			budget -= bytes.size
-			val path = files.write(f.entryId, f.uid, f.mime, bytes)
+			val path = try {
+				files.write(f.entryId, f.uid, f.mime, bytes)
+			} catch (e: java.util.concurrent.CancellationException) {
+				throw e
+			} catch (e: Exception) {
+				/* the data folder refused this one: the others go on */
+				errors += "attachment ${f.uid}: ${e.message}"
+				db.run { it.recordError("attachment", f.uid, e.message ?: "file not stored") }
+				continue
+			}
 			db.run { it.fileDownloaded(f.uid, path) }
 		}
 	}

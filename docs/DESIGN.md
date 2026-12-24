@@ -131,8 +131,8 @@ above the server's `filesMaxMb` reported and kept here. v18 (issue #115):
 records; lists show "centrale", and for a user paired as User central
 records open read-only; their local edits (a list's manual order) are not
 pushed and give way to the server's next version. v19 (issue #119): `time_entry.needs_review`
-(synced) set after a sync when the entry's segments overlap and cleared
-once fixed, shown on the entry; `sync_error` lists what the last sync could
+(synced) set after a sync when the entry's segments overlap (or by the server,
+when a merge ended an open segment) and cleared once they are corrected, shown on the entry; `sync_error` lists what the last sync could
 not send or take, with "discard the change" (back to the server's version);
 two running activities after a sync, without `concurrentEntries`: the older
 ones are suspended and a notification on the "sync" channel says so. v20 (issue #133): predefined `tag` master data

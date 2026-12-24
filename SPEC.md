@@ -272,8 +272,22 @@ Optional: without a server the app works alone, as before.
 - **Master data**: central ones (organisation, edited by administrators and
   managers) and personal ones (the user's, if the policy allows); at the
   first sync a personal record of the same name takes the central one's uid.
+  One deleted on the server while records of this phone still use it stays,
+  archived where the type has it, as the user's own (issue #199).
+- **First sync**: done only when it got to the end; cut before that, it starts
+  again from the beginning. Pairing again with the same server and user keeps
+  the changes not sent yet, also those made while unpaired.
+- **Server restored from a backup** (its last revision is behind the phone's
+  cursor): nothing here is overwritten or deleted, everything on the phone is
+  sent again.
+- **A to-do given to someone else** after it was started here offline: the
+  work stays as a new activity of this user, and is sent as such.
+- **Problems**: a record that cannot be sent or stored is listed and the sync
+  goes on; a sync that fails, whatever the reason, says why under *Last
+  problem* and is tried again.
 - **Conflicts**: overlapping segments after a sync mark the entry "to
-  check"; what the server refuses is listed with "discard the change".
+  check", as does the server when it ended an open segment by itself; the
+  mark goes when the segments are corrected. What the server refuses is listed with "discard the change".
   Without `concurrentEntries` two running entries after a pull: the older
   ones are suspended, with a notification.
 - **Attachments**: the record first, the file apart; downloads on unmetered

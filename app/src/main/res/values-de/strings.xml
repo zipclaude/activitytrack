@@ -870,4 +870,5 @@ Gesendet: %5$d, aktualisiert: %6$d, gelöscht: %7$d</string>
   <string name="about_source">Quellcode</string>
   <string name="about_licences">Lizenzen</string>
   <string name="about_third_party">Komponenten anderer Autoren</string>
+  <string name="sync_token_lost">Der Schlüssel der Kopplung ist auf diesem Telefon nicht mehr lesbar: Kopple es erneut. Die Daten bleiben hier und werden danach synchronisiert.</string>
 </resources>
