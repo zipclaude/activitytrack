@@ -87,7 +87,7 @@ sealed interface Screen {
 	companion object {
 		/* lazy: an eager map would read the data objects during Screen's own class init (null cycle) */
 		private val objects by lazy {
-			listOf(Home, Agenda, More, Start, Day, Export, Tracks, Settings, MasterData, Companies, Clients, Roles, Presets, Places, Schedule, DaysOff, QuickExpense, Todos, Gestures, About, Contacts, Materials)
+			listOf(Home, Agenda, More, Start, Day, Export, Tracks, Settings, MasterData, Companies, Clients, Roles, Tags, Presets, Places, Schedule, DaysOff, QuickExpense, Todos, Gestures, About, Contacts, Materials)
 				.associateBy { it.key() }
 		}
 
