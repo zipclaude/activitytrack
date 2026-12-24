@@ -40,9 +40,9 @@ class MaterialsViewModel(private val repo: MaterialRepository) : ActionViewModel
 	val catalogue = repo.materials.state(emptyList())
 	fun lines(entryId: Long) = repo.lines(entryId)
 
-	fun save(line: EntryMaterialEntity, done: () -> Unit) = run(done) { repo.saveLine(line) }
+	fun save(line: EntryMaterialEntity, done: () -> Unit) = runOnce(done) { repo.saveLine(line) }
 	fun delete(line: EntryMaterialEntity, done: () -> Unit) = run(done) { repo.deleteLine(line.id) }
-	fun saveMaterial(m: MaterialEntity, done: () -> Unit) = run(done) { repo.saveMaterial(m) }
+	fun saveMaterial(m: MaterialEntity, done: () -> Unit) = runOnce(done) { repo.saveMaterial(m) }
 	fun deleteMaterial(m: MaterialEntity, done: () -> Unit) = run(done) { repo.deleteMaterial(m.id) }
 	fun invalid(r: Reason) = fail(r)
 }

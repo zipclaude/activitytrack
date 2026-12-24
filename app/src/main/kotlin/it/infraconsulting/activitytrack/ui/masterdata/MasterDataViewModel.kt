@@ -52,23 +52,23 @@ class MasterDataViewModel(private val repo: MasterDataRepository, private val se
 	fun clientSites(clientId: Long) =
 		clientSiteFlows.getOrPut(clientId) { repo.clientSites(clientId).state(emptyList()) }
 
-	fun save(c: CompanyEntity, done: () -> Unit) = run(done) { repo.saveCompany(c) }
+	fun save(c: CompanyEntity, done: () -> Unit) = runOnce(done) { repo.saveCompany(c) }
 	fun delete(c: CompanyEntity, done: () -> Unit) = run(done) { repo.deleteCompany(c) }
-	fun save(s: CompanySiteEntity, done: () -> Unit) = run(done) { repo.saveCompanySite(s) }
+	fun save(s: CompanySiteEntity, done: () -> Unit) = runOnce(done) { repo.saveCompanySite(s) }
 	fun delete(s: CompanySiteEntity, done: () -> Unit) = run(done) { repo.deleteCompanySite(s) }
-	fun save(c: ClientEntity, done: () -> Unit) = run(done) { repo.saveClient(c) }
+	fun save(c: ClientEntity, done: () -> Unit) = runOnce(done) { repo.saveClient(c) }
 	fun delete(c: ClientEntity, done: () -> Unit) = run(done) { repo.deleteClient(c) }
-	fun save(s: ClientSiteEntity, done: () -> Unit) = run(done) { repo.saveClientSite(s) }
+	fun save(s: ClientSiteEntity, done: () -> Unit) = runOnce(done) { repo.saveClientSite(s) }
 	fun delete(s: ClientSiteEntity, done: () -> Unit) = run(done) { repo.deleteClientSite(s) }
-	fun save(r: RoleEntity, done: () -> Unit) = run(done) { repo.saveRole(r) }
+	fun save(r: RoleEntity, done: () -> Unit) = runOnce(done) { repo.saveRole(r) }
 	fun delete(r: RoleEntity, done: () -> Unit) = run(done) { repo.deleteRole(r) }
-	fun save(t: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = run(done) { repo.saveTag(t) }
+	fun save(t: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = runOnce(done) { repo.saveTag(t) }
 	fun delete(t: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = run(done) { repo.deleteTag(t) }
-	fun save(p: ActivityPresetEntity, done: () -> Unit) = run(done) { repo.savePreset(p) }
+	fun save(p: ActivityPresetEntity, done: () -> Unit) = runOnce(done) { repo.savePreset(p) }
 	fun delete(p: ActivityPresetEntity, done: () -> Unit) = run(done) { repo.deletePreset(p) }
-	fun save(p: PlaceEntity, done: () -> Unit) = run(done) { repo.savePlace(p) }
+	fun save(p: PlaceEntity, done: () -> Unit) = runOnce(done) { repo.savePlace(p) }
 	fun delete(p: PlaceEntity, done: () -> Unit) = run(done) { repo.deletePlace(p) }
-	fun save(s: WorkScheduleEntity, done: () -> Unit) = run(done) { repo.saveSchedule(s) }
+	fun save(s: WorkScheduleEntity, done: () -> Unit) = runOnce(done) { repo.saveSchedule(s) }
 	fun delete(s: WorkScheduleEntity, done: () -> Unit) = run(done) { repo.deleteSchedule(s) }
 	fun setLunch(day: Int, start: Int, end: Int, done: () -> Unit) = run(done) { repo.setLunchBreak(day, start, end) }
 	fun clearLunch(day: Int, done: () -> Unit) = run(done) { repo.clearLunchBreak(day) }

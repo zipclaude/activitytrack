@@ -40,17 +40,17 @@ class QuickAddViewModel(private val master: MasterDataRepository) : ActionViewMo
 	/* with its colour from the start (issue #54); null = none */
 	fun addCompany(name: String, color: Int?, done: (Long) -> Unit) {
 		var id = 0L
-		run({ done(id) }) { id = master.saveCompany(CompanyEntity(name = name, color = color)) }
+		runOnce({ done(id) }) { id = master.saveCompany(CompanyEntity(name = name, color = color)) }
 	}
 
 	fun addRole(name: String, done: (Long) -> Unit) {
 		var id = 0L
-		run({ done(id) }) { id = master.saveRole(RoleEntity(name = name)) }
+		runOnce({ done(id) }) { id = master.saveRole(RoleEntity(name = name)) }
 	}
 
 	/* [companyId] null = a preset for every company */
 	fun addPreset(text: String, companyId: Long?, roleId: Long?, done: (String) -> Unit) {
-		run({ done(text.trim()) }) { master.savePreset(ActivityPresetEntity(text = text, companyId = companyId, defaultRoleId = roleId)) }
+		runOnce({ done(text.trim()) }) { master.savePreset(ActivityPresetEntity(text = text, companyId = companyId, defaultRoleId = roleId)) }
 	}
 
 	/* [withoutCompany]: the policy hides the companies, the client belongs to none (issue #48) */
@@ -60,7 +60,7 @@ class QuickAddViewModel(private val master: MasterDataRepository) : ActionViewMo
 			return
 		}
 		var id = 0L
-		run({ done(id, companyId) }) { id = master.saveClient(ClientEntity(companyId = companyId, name = name, color = color)) }
+		runOnce({ done(id, companyId) }) { id = master.saveClient(ClientEntity(companyId = companyId, name = name, color = color)) }
 	}
 }
 

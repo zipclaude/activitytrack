@@ -68,6 +68,22 @@ abstract class ActionViewModel : ViewModel() {
 		}
 	}
 
+	private var busy = false
+
+	/* as [run], for what adds a row: a second tap while the first is being saved would add it twice */
+	protected fun runOnce(onSuccess: () -> Unit = {}, action: suspend () -> Unit) {
+		if (busy)
+			return
+		busy = true
+		run(onSuccess) {
+			try {
+				action()
+			} finally {
+				busy = false
+			}
+		}
+	}
+
 	protected fun <T> Flow<T>.state(initial: T): StateFlow<T> =
 		stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), initial)
 }

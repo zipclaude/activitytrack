@@ -285,7 +285,7 @@ class EntryViewModel(
 	private val _overlap = MutableStateFlow<OverlapPrompt?>(null)
 	val overlap = _overlap.asStateFlow()
 
-	private fun saveOrAsk(except: Long?, startMs: Long, endMs: Long, done: () -> Unit, save: suspend (Boolean) -> Unit) = run {
+	private fun saveOrAsk(except: Long?, startMs: Long, endMs: Long, done: () -> Unit, save: suspend (Boolean) -> Unit) = runOnce {
 		val conflicts = entries.segmentConflicts(entryId, except, startMs, endMs)
 		if (conflicts.isEmpty()) {
 			save(false)
@@ -308,7 +308,7 @@ class EntryViewModel(
 	fun addSegment(kind: SegmentKind, startMs: Long, endMs: Long, km: Double?, done: () -> Unit) {
 		val e = entry.value
 		if (e != null && e.status == ActivityStatus.TODO && e.kind == ActivityKind.ACTIVITY)
-			run(done) {
+			runOnce(done) {
 				val request = todoRequestOf(stored(), entries.segments(entryId).first())
 				entries.saveTodo(entryId, request.copy(planned = request.planned + SegmentInput(kind, startMs, endMs, km)))
 			}
@@ -349,7 +349,7 @@ class EntryViewModel(
 	fun setTags(tags: List<String>) = run { entries.setTags(entryId, tags) }
 
 	/* a free tag of this activity kept in the master data, with its colour (issue #133) */
-	fun saveTag(tag: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = run(done) { masterRepo.saveTag(tag) }
+	fun saveTag(tag: it.infraconsulting.activitytrack.data.db.TagEntity, done: () -> Unit) = runOnce(done) { masterRepo.saveTag(tag) }
 
 	/* Minutes of [day] taken by other segments (all activities, [except] left out): hatched in the grid. */
 	suspend fun busyOn(day: LocalDate, except: Long?, zone: ZoneId): List<IntRange> {
@@ -362,7 +362,7 @@ class EntryViewModel(
 		)
 	}
 
-	fun addRef(value: String, done: () -> Unit) = run(done) { entries.addExternalRef(entryId, value) }
+	fun addRef(value: String, done: () -> Unit) = runOnce(done) { entries.addExternalRef(entryId, value) }
 	fun removeRef(refId: Long) = run { entries.removeExternalRef(entryId, refId) }
 
 	companion object {
