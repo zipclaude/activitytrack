@@ -19,6 +19,7 @@ import it.infraconsulting.activitytrack.data.settings.SettingsRepository
 import it.infraconsulting.activitytrack.data.storage.DatabaseBackup
 import it.infraconsulting.activitytrack.data.storage.UserDataDir
 import it.infraconsulting.activitytrack.domain.policy.Feature
+import it.infraconsulting.activitytrack.domain.policy.Field
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
@@ -36,16 +37,17 @@ class AppContainer(context: Context, scope: kotlinx.coroutines.CoroutineScope) {
 	val masterData: MasterDataRepository by lazy { MasterDataRepository(database, settings.settings.map { it.listOrders }, clock) }
 	val entries: EntryRepository by lazy {
 		EntryRepository(
-			database, clock, { policies.current.value.behaviours },
-			{ policies.current.value.enabled(Feature.CONCURRENT_ENTRIES) },
+			database, clock, { policies.loaded().behaviours },
+			{ policies.loaded().enabled(Feature.CONCURRENT_ENTRIES) },
 			/* editable times and rounded stored times (ACTIVITY-MODEL.md 4) */
 			{ settings.current().let { s -> TimeRules(s.editableTimes, s.roundStoredTimes, s.rounding) } },
+			{ policies.loaded().field(Field.CLIENT).let { it.visible && it.enabled } },
 		)
 	}
 	val calls: it.infraconsulting.activitytrack.data.repo.CallRepository by lazy { it.infraconsulting.activitytrack.data.repo.CallRepository(database) }
 	val materials: it.infraconsulting.activitytrack.data.repo.MaterialRepository by lazy { it.infraconsulting.activitytrack.data.repo.MaterialRepository(database, clock) }
 	val reports: ReportRepository by lazy { ReportRepository(database, clock) }
-	val settings: SettingsRepository by lazy { SettingsRepository(appContext, policies.current) }
+	val settings: SettingsRepository by lazy { SettingsRepository(appContext, policies.current, policies::loaded) }
 	/* policy.json (issue #48): the policy in force and its history */
 	val pluginData: it.infraconsulting.activitytrack.data.repo.PluginRepository by lazy { it.infraconsulting.activitytrack.data.repo.PluginRepository(database) }
 	val policies: it.infraconsulting.activitytrack.data.repo.PolicyRepository by lazy { it.infraconsulting.activitytrack.data.repo.PolicyRepository(database, clock, scope) }
