@@ -115,6 +115,10 @@ class EntryRepository(
 	/* the ticked tasks of the same tab (closed without a segment), newest closed first */
 	fun tickedSince(fromUtcMs: Long, limit: Int) = dao.observeTickedSince(fromUtcMs, limit)
 	fun tickedTagsSince(fromUtcMs: Long, limit: Int) = dao.observeTickedTagsSince(fromUtcMs, limit)
+	/* the closed ones that may be incomplete, whatever their age (issue #199) */
+	fun maybeIncomplete() = dao.observeMaybeIncomplete()
+	fun maybeIncompleteSegments() = dao.observeMaybeIncompleteSegments()
+	fun maybeIncompleteTags() = dao.observeMaybeIncompleteTags()
 
 	fun entry(id: Long) = dao.observeEntry(id)
 	suspend fun find(id: Long): TimeEntryEntity? = dao.entry(id)

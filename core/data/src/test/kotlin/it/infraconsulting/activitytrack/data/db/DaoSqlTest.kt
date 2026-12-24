@@ -83,4 +83,32 @@ class DaoSqlTest {
 		assertEquals(emptyList(), ids(LINKED_ACTIVITY, 5L, 1L))
 		assertEquals(emptyList(), ids(LINKED_ACTIVITY, 7L, 1L))
 	}
+
+	/* the closed activities the Home checks whatever their age: never a complete one of a company without a management system */
+	@Test
+	fun maybeIncompleteActivities() {
+		companies()
+		sql.exec("UPDATE company SET connector_id = 'x' WHERE id = 2")
+		sql.exec("INSERT INTO client (id, company_id, name, archived, uid) VALUES (1, 1, 'Rossi', 0, 'k1')")
+		fun closed(id: Long, client: Boolean, kind: String = "WORK", company: Long = 1) {
+			entry(id, "u$id", company = company)
+			segment(id, id * 1000)
+			sql.exec("UPDATE segment SET kind = ? WHERE entry_id = ?", kind, id)
+			if (client)
+				sql.exec("UPDATE time_entry SET client_id = 1 WHERE id = ?", id)
+		}
+		/* complete; no client; only a travel; of a company with a plugin; no client but marked complete; deleted */
+		closed(1, true)
+		closed(2, false)
+		closed(3, true, "TRAVEL")
+		closed(4, true, company = 2)
+		closed(5, false)
+		sql.exec("UPDATE time_entry SET completed_utc_ms = 1 WHERE id = 5")
+		closed(6, false)
+		sql.exec("UPDATE time_entry SET deleted_utc_ms = 1 WHERE id = 6")
+		/* a ticked task, and one still to do */
+		entry(7, "u7")
+		entry(8, "u8", status = "TODO")
+		assertEquals(listOf(2L, 3L, 4L), ids("SELECT id FROM time_entry WHERE $MAYBE_INCOMPLETE ORDER BY id"))
+	}
 }

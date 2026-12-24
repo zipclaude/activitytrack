@@ -2,11 +2,13 @@
 /* SPDX-FileCopyrightText: 2026 Flavio Visentin <flavio-activitytrack@infraconsulting.it> */
 package it.infraconsulting.activitytrack.ui.home
 
+import it.infraconsulting.activitytrack.data.db.CompanyEntity
 import it.infraconsulting.activitytrack.data.db.SegmentEntity
 import it.infraconsulting.activitytrack.data.db.TimeEntryEntity
 import it.infraconsulting.activitytrack.domain.activity.ActivityDisplay
 import it.infraconsulting.activitytrack.domain.activity.DisplayState
 import it.infraconsulting.activitytrack.domain.activity.Displayed
+import it.infraconsulting.activitytrack.domain.model.SegmentKind
 import it.infraconsulting.activitytrack.domain.time.atMinute
 import it.infraconsulting.activitytrack.domain.todo.TodoPlan
 import it.infraconsulting.activitytrack.domain.todo.todoMoment
@@ -58,16 +60,16 @@ internal data class PlannedSplit(val dated: List<TimeEntryEntity>, val noDate: L
 /*
  * The open to-dos of [company] (null = all) whose moment falls within
  * [window] hours of [now] (0 = everything); past moments sort first, so the
- * late ones stay on top. The to-dos without a plan and without a due date go
+ * late ones stay on top; [planned] are their planned segments. The to-dos without any date go
  * to their own section (owner answer 1). Used by the to-do widget.
  */
-internal fun plannedSplit(open: List<TimeEntryEntity>, company: Long?, window: Int, now: Instant, zone: ZoneId): PlannedSplit {
+internal fun plannedSplit(open: List<TimeEntryEntity>, company: Long?, window: Int, now: Instant, zone: ZoneId, planned: Map<Long, List<SegmentEntity>> = emptyMap()): PlannedSplit {
 	val ofCompany = open.filter { company == null || it.companyId == company }
 	val dated = ofCompany.mapNotNull { t ->
-		val m = planMoment(t, emptyList(), zone)
+		val m = planMoment(t, planned[t.id].orEmpty(), zone)
 		if (m == null || (window != 0 && m.isAfter(now.plus(Duration.ofHours(window.toLong()))))) null else t to m
 	}.sortedBy { it.second }.map { it.first }
-	val noDate = ofCompany.filter { planMoment(it, emptyList(), zone) == null }
+	val noDate = ofCompany.filter { planMoment(it, planned[it.id].orEmpty(), zone) == null }
 		.sortedWith(compareBy({ -it.priority }, { it.activity.orEmpty().lowercase() }))	/* 1.0: 5 the highest, 0 none */
 	return PlannedSplit(dated, noDate)
 }
@@ -189,3 +191,17 @@ internal fun homeSections(
 		groups.getValue(s).takeIf { it.isNotEmpty() }?.sortedBy { it.first }?.map { it.second }?.let { s to it }
 	}
 }
+
+/* The company the lists are filtered on: a company that is gone (deleted, other data) filters nothing, instead of hiding everything. */
+internal fun companyFilter(chosen: Long?, companies: List<CompanyEntity>): Long? = chosen?.takeIf { id -> companies.any { it.id == id } }
+
+/*
+ * The running activities shown with the filter on [only]: all of them when
+ * none is of that company, or the panel would say that nothing runs.
+ */
+internal fun runningShown(all: List<EntryCard>, only: Long?): List<EntryCard> =
+	if (only == null) all else all.filter { it.entry.companyId == only }.ifEmpty { all }
+
+/* The activity "Viaggio" asks about ("Hai completato l'attività lavorativa?"): the one in the big card if it works, else any that does. */
+internal fun workingOne(big: EntryCard?, all: List<EntryCard>): TimeEntryEntity? =
+	(listOfNotNull(big) + all).map { it.entry }.firstOrNull { it.mode == SegmentKind.WORK }
